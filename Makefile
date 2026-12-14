@@ -62,8 +62,9 @@ ifneq ($(wildcard tests/tools/probe.c),)
 TOOL_BINS += bin/tools/probe
 endif
 
-DEMO_OUT  ?= demo-output
-BENCH_OUT ?= demo-output
+# Demo 紀錄預設放在 data/demo（data/ 已被 .gitignore 排除，不會被誤 commit）
+DEMO_OUT  ?= data/demo
+BENCH_OUT ?= data/demo
 
 # .PHONY：這些名字不是檔案，而是「動作」，每次都要執行
 .PHONY: all test tools fake itest demo bench clean
