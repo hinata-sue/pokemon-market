@@ -2,11 +2,15 @@
 # 寶可夢交易所 Makefile（A 負責）
 #
 #   make            編出 lib/libcommon.a；server/main.c 存在才編 bin/server，client/main.c 存在才編 bin/client
-#   make test       編譯並執行 tests/ 裡所有 test_*.c，任何一個失敗 make 就失敗
-#   make fake       編譯假伺服器與選單測試程式（tests/fake_server.c、tests/menu_main.c 存在時）
+#   make test       單元測試：編譯並執行 tests/unit/ 裡所有 test_*.c，任何一個失敗 make 就失敗
+#   make tools      編譯測試用的輔助程式（tests/tools/ → bin/tools/）：假伺服器、選單測試、probe
+#   make itest      整合測試：自動啟動 Server、跑完所有情境並驗證結果（tests/integration/）
+#   make demo       照 Demo 劇本實跑 11 步，輸出存到 DEMO_OUT 資料夾（tests/demo/）
+#   make bench      比較不同 worker 數的吞吐量（tests/demo/bench_workers.sh）
 #   make clean      清掉所有編譯產物
 #   make NO_LOCK=1  加上 -DNO_LOCK，編出不加鎖的對照版（切換前要先 make clean）
 #
+# 正式程式只放在 lib/、server/、client/；tests/ 底下全部是測試與輔助工具，和系統程式分開。
 # 注意：每條指令那一行的開頭必須是 Tab，不能是空白，否則會出現 "missing separator"。
 # ============================================================
 
@@ -41,13 +45,29 @@ ifneq ($(wildcard client/main.c),)
 TARGETS += bin/client
 endif
 
-# ---------- 測試 ----------
+# ---------- 單元測試 ----------
 # 測試程式編到 bin/tests/，因為 .gitignore 已經排除 bin/，執行檔不會被 commit
-TEST_SRCS := $(wildcard tests/test_*.c)
-TEST_BINS := $(patsubst tests/%.c,bin/tests/%,$(TEST_SRCS))
+UNIT_SRCS := $(wildcard tests/unit/test_*.c)
+UNIT_BINS := $(patsubst tests/unit/%.c,bin/tests/%,$(UNIT_SRCS))
+
+# ---------- 測試用輔助程式 ----------
+TOOL_BINS :=
+ifneq ($(wildcard tests/tools/fake_server.c),)
+TOOL_BINS += bin/tools/fake_server
+endif
+ifneq ($(wildcard tests/tools/menu_main.c),)
+TOOL_BINS += bin/tools/menu_main
+endif
+ifneq ($(wildcard tests/tools/probe.c),)
+TOOL_BINS += bin/tools/probe
+endif
+
+# Demo 紀錄預設放在 data/demo（data/ 已被 .gitignore 排除，不會被誤 commit）
+DEMO_OUT  ?= data/demo
+BENCH_OUT ?= data/demo
 
 # .PHONY：這些名字不是檔案，而是「動作」，每次都要執行
-.PHONY: all test fake clean
+.PHONY: all test tools fake itest demo bench clean
 
 all: $(TARGETS)
 
@@ -60,23 +80,28 @@ $(LIB): $(LIB_OBJS)
 lib/%.o: lib/%.c $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
-bin/server: $(SERVER_SRCS) $(SERVER_HDRS) $(LIB) | bin
+bin/server: $(SERVER_SRCS) $(SERVER_HDRS) $(LIB) $(HEADERS) | bin
 	$(CC) $(CFLAGS) $(SERVER_SRCS) -o $@ $(LDLIBS)
 
-bin/client: $(CLIENT_SRCS) $(CLIENT_HDRS) $(LIB) | bin
+bin/client: $(CLIENT_SRCS) $(CLIENT_HDRS) $(LIB) $(HEADERS) | bin
 	$(CC) $(CFLAGS) -Iclient $(CLIENT_SRCS) -o $@ $(LDLIBS)
 
+# 整合測試用：同一份 server 原始碼另外編一個「不加鎖」版本，
+# 這樣整合測試不用 make clean 來回切換，正常版的 bin/server 也不會被蓋掉
+bin/server-nolock: $(SERVER_SRCS) $(SERVER_HDRS) $(LIB) $(HEADERS) | bin
+	$(CC) $(CFLAGS) -DNO_LOCK $(SERVER_SRCS) -o $@ $(LDLIBS)
+
 # 「| bin」是 order-only 相依：只要求資料夾存在，資料夾的修改時間變了不會害程式重編
-bin bin/tests:
+bin bin/tests bin/tools:
 	mkdir -p $@
 
-# 每個測試程式都連結 libcommon.a
-bin/tests/%: tests/%.c $(LIB) $(HEADERS) $(CLIENT_HDRS) | bin/tests
-	$(CC) $(CFLAGS) $< -o $@ $(LDLIBS)
+# 每個單元測試都連結 libcommon.a
+bin/tests/%: tests/unit/%.c $(LIB) $(HEADERS) $(CLIENT_HDRS) | bin/tests
+	$(CC) $(CFLAGS) -Iclient $< -o $@ $(LDLIBS)
 
 # 依序執行每個測試，任何一個回傳非 0 就 exit 1，讓 make 失敗
-test: $(TEST_BINS)
-	@for t in $(TEST_BINS); do \
+test: $(UNIT_BINS)
+	@for t in $(UNIT_BINS); do \
 		echo ""; \
 		echo "===== $$t ====="; \
 		./$$t || exit 1; \
@@ -84,22 +109,30 @@ test: $(TEST_BINS)
 	@echo ""
 	@echo "===== 全部測試通過 ====="
 
-# ---------- 選單測試用的輔助程式（步驟 9 才會用到） ----------
-FAKE_BINS :=
-ifneq ($(wildcard tests/fake_server.c),)
-FAKE_BINS += bin/fake_server
-endif
-ifneq ($(wildcard tests/menu_main.c),)
-FAKE_BINS += bin/menu_main
-endif
+# ---------- 測試用輔助程式 ----------
+tools: $(TOOL_BINS)
 
-fake: $(FAKE_BINS)
+# 舊的目標名稱（HANDOFF-A-lib 寫的 make fake），保留下來當別名
+fake: tools
 
-bin/fake_server: tests/fake_server.c $(LIB) $(HEADERS) | bin
+bin/tools/fake_server: tests/tools/fake_server.c $(LIB) $(HEADERS) | bin/tools
 	$(CC) $(CFLAGS) $< -o $@ $(LDLIBS)
 
-bin/menu_main: tests/menu_main.c client/menu.c $(LIB) $(HEADERS) $(CLIENT_HDRS) | bin
-	$(CC) $(CFLAGS) -Iclient tests/menu_main.c client/menu.c -o $@ $(LDLIBS)
+bin/tools/probe: tests/tools/probe.c $(LIB) $(HEADERS) | bin/tools
+	$(CC) $(CFLAGS) $< -o $@ $(LDLIBS)
+
+bin/tools/menu_main: tests/tools/menu_main.c client/menu.c $(LIB) $(HEADERS) $(CLIENT_HDRS) | bin/tools
+	$(CC) $(CFLAGS) -Iclient tests/tools/menu_main.c client/menu.c -o $@ $(LDLIBS)
+
+# ---------- 整合測試、Demo、吞吐量比較 ----------
+itest: all tools bin/server-nolock
+	bash tests/integration/run_itest.sh
+
+demo: all tools
+	bash tests/demo/run_demo.sh "$(DEMO_OUT)"
+
+bench: all
+	bash tests/demo/bench_workers.sh "$(BENCH_OUT)"
 
 clean:
 	rm -f lib/*.o lib/*.a
