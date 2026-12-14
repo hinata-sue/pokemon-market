@@ -10,7 +10,7 @@
 #include "net.h"
 #include "pokedex.h"
 #include "protocol.h"
-#include "../client/menu.h"
+#include "menu.h"        /* Makefile 編譯測試時有加 -Iclient，所以找得到 client/menu.h */
 
 static int failures = 0;
 
@@ -39,7 +39,14 @@ int main(void)
     check_size("buy_resp_t",      sizeof(buy_resp_t),       8);
     check_size("auction_req_t",   sizeof(auction_req_t),   12);
     check_size("bid_req_t",       sizeof(bid_req_t),        8);
-    check_size("stats_resp_t",    sizeof(stats_resp_t),    6 * 4 + MAX_WORKERS * 4);
+    /* MAX_WORKERS = 128：6 個 uint32_t 欄位 + 128 格 worker 請求數 = 24 + 512 = 536 bytes */
+    check_size("stats_resp_t",    sizeof(stats_resp_t),   536);
+    if (MAX_WORKERS == 128) {
+        printf("[PASS] MAX_WORKERS = %d\n", MAX_WORKERS);
+    } else {
+        printf("[FAIL] MAX_WORKERS = %d，應該是 128\n", MAX_WORKERS);
+        failures++;
+    }
 
     /* 一頁 100 筆商品 + 4 bytes 的 count，不能超過 Body 上限 */
     size_t market_page = 4 + 100 * sizeof(listing_info_t);

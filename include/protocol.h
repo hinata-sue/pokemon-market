@@ -114,9 +114,12 @@ typedef struct {                 /* 28 bytes */
     uint8_t  rarity;
 } trade_info_t;
 
-/* server/market.h 也會用到 MAX_WORKERS；加上 #ifndef，誰先被 include 都不會重複定義 */
+/* server/market.h 也會用到 MAX_WORKERS；加上 #ifndef，誰先被 include 都不會重複定義。
+ * Server 是「動態 worker 池」，一個 worker 一次只服務一條連線；
+ * 壓力測試的 100 條連線要真的同時被服務，上限就要超過 100，所以給 128。
+ * （stats_resp_t 因此是 6 × 4 + 128 × 4 = 536 bytes，仍然放得進一個 Body。） */
 #ifndef MAX_WORKERS
-#define MAX_WORKERS 32
+#define MAX_WORKERS 128
 #endif
 
 typedef struct {
@@ -125,8 +128,8 @@ typedef struct {
     uint32_t total_coins;        /* 所有人金幣 + 拍賣凍結金幣，應永遠是 1000000 */
     uint32_t pokemon_count;      /* 應永遠是 3000 */
     uint32_t double_sold;        /* 同一商品成交超過一次的數量，應永遠是 0 */
-    uint32_t worker_count;
-    uint32_t worker_requests[MAX_WORKERS];
+    uint32_t worker_count;       /* worker_requests 前幾格有意義（＝worker 池曾經用到的槽位數） */
+    uint32_t worker_requests[MAX_WORKERS];   /* 每個 worker 槽位處理過的請求數 */
 } stats_resp_t;
 
 typedef struct { uint32_t pokemon_id; uint32_t start_price; uint32_t seconds; } auction_req_t;  /* seconds 30～600 */
@@ -137,6 +140,7 @@ _Static_assert(sizeof(login_req_t)    == 64, "login_req_t must be 64 bytes");
 _Static_assert(sizeof(pokemon_info_t) == 12, "pokemon_info_t must be 12 bytes");
 _Static_assert(sizeof(listing_info_t) == 32, "listing_info_t must be 32 bytes");
 _Static_assert(sizeof(trade_info_t)   == 28, "trade_info_t must be 28 bytes");
+_Static_assert(sizeof(stats_resp_t)   <= PROTO_MAX_BODY, "stats_resp_t must fit in one body");
 
 /* ===================== 五、收送函式（實作在 lib/protocol.c） ===================== */
 
