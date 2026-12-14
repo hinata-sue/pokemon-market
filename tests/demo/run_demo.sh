@@ -39,7 +39,8 @@ show_cmd() { echo "\$ $*" >> "$F"; }                                   # 只記�
 server_start() {   # server_start <log 檔> <server 參數…>
     SLOG=$1; shift
     show_cmd "./bin/server $*${PFLAG:+ $PFLAG}"
-    ./bin/server -p "$PORT" "$@" > "$SLOG" 2>&1 &
+    # 實際執行的參數和紀錄上顯示的一樣（port 9000 時不加 -p），ps 看到的指令才對得起來
+    ./bin/server "$@" $PFLAG > "$SLOG" 2>&1 &
     SPID=$!
     for _ in $(seq 1 50); do
         if ./bin/tools/probe -p "$PORT" trainer0999 login 2>/dev/null | grep -q '^STATUS=OK'; then
@@ -402,6 +403,7 @@ cat > "$OUT/00_說明.txt" <<EOF
 
 每個檔案是一個終端機畫面的完整輸出，可以直接截圖放進簡報。「對應要求」是 HANDOFF 4.4 的編號。
 選單是用腳本自動輸入的：「請選擇：1」這種提示後面的文字就是輸入的內容。
+Server 剛啟動時那一條「處理 1 個請求」的連線，是腳本用來確認 Server 已經可以連線的檢查。
 
 檔案                                   示範內容                                     對應要求
 01_編譯.txt                            make、libcommon.a 的內容                     #8、#16
