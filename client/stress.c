@@ -10,7 +10,7 @@
  *   1. 所有 thread 先在 pthread_barrier 等齊，一起開始連線（100 條連線幾乎同時建立）。
  *   2. 每個 thread 登入完，在「集合點」（gate）等其他人，全部登入完才一起送請求。
  *      Server 的 worker 池會在這段時間長大到 100 個以上，所以 100 條連線是真的同時被服務。
- *      集合點最多等 3 秒：如果 Server 的 worker 不夠（例如 -m 1），先登入的人就先開始，不會卡死。
+ *      集合點最多等 2 秒：如果 Server 的 worker 不夠（例如 -m 1），先登入的人就先開始，不會卡死。
  */
 #include "client.h"
 #include "crypto.h"
@@ -492,7 +492,7 @@ int stress_mixed(const char *host, uint16_t port, int threads, int requests)
         }
     }
     printf("連線成功 %d/%d、登入成功 %d/%d%s\n", connected, threads, logged, threads,
-           cfg.ready.timed_out ? "（注意：集合點等了 3 秒還沒到齊，Server 的 worker 可能不夠同時服務所有連線）" : "");
+           cfg.ready.timed_out ? "（注意：集合點等了 2 秒還沒到齊，Server 的 worker 不夠同時服務所有連線，其餘的排隊中）" : "");
     printf("請求結果：成功 %d、業務拒絕 %d（例如商品被別人先買走）、錯誤 %d（其中網路錯誤 %d）\n",
            ok, rejected, failed, net_errors);
     printf("各指令次數：");
@@ -729,7 +729,7 @@ int stress_rush(const char *host, uint16_t port, int threads, uint32_t listing)
         }
     }
     printf("登入成功 %d/%d%s\n", logged, threads,
-           cfg.ready.timed_out ? "（集合點等了 3 秒還沒到齊：Server 的 worker 不夠同時服務所有人）" : "");
+           cfg.ready.timed_out ? "（集合點等了 2 秒還沒到齊：Server 的 worker 不夠同時服務所有人）" : "");
     printf("成功購買        %3d 人（%s）\n", success, success > 0 ? winners : "沒有人");
     printf("ALREADY_SOLD    %3d 人（%s）\n", sold, proto_status_str(ST_ALREADY_SOLD));
     printf("其他結果        %3d 人（金幣不足等）\n", other);

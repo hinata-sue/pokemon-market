@@ -11,7 +11,7 @@
 
 #define CLIENT_ENCRYPT      1    /* Client 送出的封包一律 XOR 加密（加分項） */
 #define CLIENT_TIMEOUT_SEC  5    /* 每個請求最多等 5 秒（逾時處理） */
-#define READY_WAIT_MS       3000 /* 所有 thread 登入完才一起開跑，最多等 3 秒 */
+#define READY_WAIT_MS       2000 /* 所有 thread 登入完才一起開跑，最多等 2 秒（動態池長到 100 個不到 1 秒） */
 #define EXPECT_COINS        1000000u
 #define EXPECT_POKEMON      3000u
 

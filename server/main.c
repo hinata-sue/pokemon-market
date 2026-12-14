@@ -203,6 +203,16 @@ static int find_slot_by_pid(market_t *m, pid_t pid)
     return -1;
 }
 
+/* 送訊號給某一格的 worker。一定要先確認 pid > 0：
+ * kill(0, 訊號) 會送給「整個行程群組」，連 Master 自己都會收到。 */
+static void signal_slot(market_t *m, int slot, int sig)
+{
+    pid_t pid = atomic_load(&m->workers[slot].pid);
+    if (pid > 0) {
+        kill(pid, sig);
+    }
+}
+
 static void clear_slot(market_t *m, int slot)
 {
     atomic_store(&m->workers[slot].pid, 0);
@@ -303,7 +313,7 @@ static void balance_pool(market_t *m, int listen_fd, const options_t *opt,
             worker_slot_t *w = &m->workers[s];
             if (atomic_load(&w->state) == SLOT_IDLE && !atomic_load(&w->retiring)) {
                 atomic_store(&w->retiring, 1);
-                kill(atomic_load(&w->pid), SIGUSR1);
+                signal_slot(m, s, SIGUSR1);
                 asked++;
             }
         }
@@ -317,7 +327,7 @@ static void balance_pool(market_t *m, int listen_fd, const options_t *opt,
     for (int s = 0; s < MAX_WORKERS; s++) {
         worker_slot_t *w = &m->workers[s];
         if (atomic_load(&w->state) == SLOT_IDLE && atomic_load(&w->retiring)) {
-            kill(atomic_load(&w->pid), SIGUSR1);
+            signal_slot(m, s, SIGUSR1);
         }
     }
 }
@@ -334,7 +344,7 @@ static void stop_all_workers(market_t *m)
     log_info("通知 %d 個 worker 結束（SIGTERM）", alive);
     for (int s = 0; s < MAX_WORKERS; s++) {
         if (atomic_load(&m->workers[s].state) != SLOT_EMPTY) {
-            kill(atomic_load(&m->workers[s].pid), SIGTERM);
+            signal_slot(m, s, SIGTERM);
         }
     }
 
@@ -360,7 +370,7 @@ static void stop_all_workers(market_t *m)
             /* 少數 worker 可能剛好在「檢查旗標」和「accept」之間收到訊號而沒醒來，再提醒一次 */
             for (int s = 0; s < MAX_WORKERS; s++) {
                 if (atomic_load(&m->workers[s].state) != SLOT_EMPTY) {
-                    kill(atomic_load(&m->workers[s].pid), SIGTERM);
+                    signal_slot(m, s, SIGTERM);
                 }
             }
         }
@@ -372,8 +382,10 @@ static void stop_all_workers(market_t *m)
             pid_t pid = atomic_load(&m->workers[s].pid);
             log_error("worker #%d（pid %d）超過 %d 秒沒有結束，強制結束（SIGKILL）",
                       s, (int)pid, SHUTDOWN_WAIT_MS / 1000);
-            kill(pid, SIGKILL);
-            waitpid(pid, NULL, 0);
+            if (pid > 0) {
+                kill(pid, SIGKILL);
+                waitpid(pid, NULL, 0);
+            }
             clear_slot(m, s);
         }
     }

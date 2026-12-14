@@ -88,7 +88,8 @@ market_t *market_shm_create(void)
     int fd = shm_open(SHM_NAME, O_CREAT | O_EXCL | O_RDWR, 0600);
     if (fd < 0 && errno == EEXIST) {
         if (!shm_is_stale()) {
-            log_error("共享記憶體 /dev/shm%s 正被另一個 Server 使用，請先關掉那個 Server", SHM_NAME);
+            log_error("共享記憶體 /dev/shm%s 正被另一個 Server 使用，請先關掉那個 Server"
+                      "（如果確定沒有 Server 在跑，可以執行 rm /dev/shm%s）", SHM_NAME, SHM_NAME);
             return NULL;
         }
         log_info("發現上次異常結束留下的共享記憶體 /dev/shm%s，刪除後重新建立", SHM_NAME);

@@ -800,6 +800,7 @@ static void logout(session_t *s)
     printf("已登出，下次見！\n");
 }
 
+/* 登入：成功回傳 0；按 Ctrl+D 放棄回傳 1；失敗太多次或斷線回傳 -1 */
 static int login(session_t *s)
 {
     for (int attempt = 1; attempt <= LOGIN_TRIES; attempt++) {
@@ -807,8 +808,12 @@ static int login(session_t *s)
         if (in == IN_OK) {
             in = read_line(s, "密碼：", s->password, sizeof(s->password));
         }
+        if (in == IN_EOF) {
+            printf("沒有登入，掰掰！\n");
+            return 1;    /* Ctrl+D：使用者自己不想登入，算正常離開 */
+        }
         if (in != IN_OK) {
-            return -1;   /* Ctrl+D 或斷線 */
+            return -1;   /* 斷線而且重連失敗 */
         }
         uint16_t st = 0;
         if (send_login(s, &st) != PROTO_OK) {
@@ -851,9 +856,10 @@ int menu_run(const char *host, uint16_t port)
     }
     printf("連線成功（封包有 CRC32 檢查碼、內容用 XOR 加密）\n");
 
-    if (login(&s) < 0) {
+    int lr = login(&s);
+    if (lr != 0) {
         close_connection(&s);
-        return 1;
+        return (lr > 0) ? 0 : 1;
     }
 
     for (;;) {
