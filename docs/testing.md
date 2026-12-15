@@ -1,85 +1,113 @@
 # Verification report
 
-## Environment and reproducibility
+## WSL2 acceptance
 
-The recorded runs used Debian 12 userland, Linux 6.1.0-50-686, one emulated i686 CPU, GCC 12.2.0, GNU Make 4.3 and Python 3.11.2. The v86 guest was configured with 832 MiB RAM. It used a RAM-backed filesystem, mounted /proc and /dev/shm, and IPv4 loopback. The guest had no external network. All timing is guest time. These numbers describe that emulator session only.
+On 2026-12-15, all 65 requested runs passed on Ubuntu 26.04.1 LTS under WSL2. The [build transcript](results/wsl2/build.txt) records Linux 6.18.58.1-microsoft-standard-WSL2 x86-64, 16 logical CPUs, glibc 2.43, GCC 12.2.0, GNU Make 4.4.1, GNU ar 2.46 and Python 3.14.4. Traffic used IPv4 loopback. The tests ran on a temporary Linux filesystem with copies of the working files based on `feature-core` at `30b1066`. The [SHA-256 manifest](results/wsl2/sources.sha256) identifies the exact sources tested.
 
-The Windows host had no installed WSL distribution available. QEMU exited with 0xC0E90002. Windows Code Integrity event 3077 reported a signing policy issue for libgio-2.0-0.dll and libsasl2-3.dll. No security policy or kernel limit was changed. Linux compilation and execution succeeded in v86. Native x86-64 Linux and WSL2 Ubuntu are **NOT RUN**. No screenshots were captured.
+GCC and the development headers were absent from this Ubuntu installation. The build used a temporary Debian 12 amd64 GCC sysroot extracted from cached packages checked against the local package index. The programs ran with Ubuntu's runtime loader and glibc. No system installation or kernel tuning was required.
 
-To repeat on Linux or WSL2 Ubuntu, use a fresh copy and run the following commands individually. Repeating a target replaces that target's evidence file. Save any previous measurements separately.
+| Command | Result | Evidence |
+|---|---|---|
+| `make clean && make` | PASS, 0 warnings, both executables linked against both archives | [Build](results/wsl2/build.txt) |
+| `make test` | 20/20 consecutive passes, 15 scenarios each, 0 failures, skips or blocks | [All 20 transcripts](results/wsl2/test.txt) |
+| `make benchmark` | 40/40 consecutive passes, peak 100 on every run | [All 40 transcripts](results/wsl2/benchmark.txt) |
+| `make benchmark-heavy` | 5/5 consecutive passes, peak 1,000 on every run | [All 5 transcripts](results/wsl2/benchmark-heavy.txt) |
+| `make test` with ASan and UBSan | 15/15 scenarios passed, no sanitizer diagnostics | [Instrumented build and run](results/wsl2/sanitizers.txt) |
 
-```sh
+The [per-run table](results/wsl2/runs.tsv) has one row per ordinary invocation. A test row reports the mixed benchmark at the end of that suite. The standalone series excludes those 20 embedded benchmarks, the sanitizer run and the separate control experiment.
+
+## Reproduction
+
+Run in a fresh Linux copy with GCC, its sanitizer runtimes and the prerequisites in the [README](../README.md). The test target cleans and rebuilds. The harness writes the most recent benchmark under `docs/results/`, so capture stdout and stderr for every invocation. The archive in `results/wsl2/` remains separate. The hash check expects LF line endings.
+
+```bash
+set -e
+sha256sum -c docs/results/wsl2/sources.sha256
 make clean && make
-make test > docs/results/test.txt 2>&1
-cat docs/results/test.txt
-make benchmark
-make benchmark-heavy
-make benchmark-extreme
-make benchmark-million
+logs=$(mktemp -d)
+for spec in 'test 20' 'benchmark 40' 'benchmark-heavy 5'
+do
+    read -r target count <<< "$spec"
+    for i in $(seq 1 "$count")
+    do
+        make "$target" > "$logs/$target-$i.txt" 2>&1
+    done
+done
+ASAN_OPTIONS=halt_on_error=1:log_path=asan \
+UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1:log_path=ubsan \
+make test CC='gcc -fsanitize=address,undefined -fno-omit-frame-pointer -O1 -g -no-pie'
+if compgen -G 'asan.*' || compgen -G 'ubsan.*'
+then
+    exit 1
+fi
 ```
 
-The harness uses a new session and a fresh server on port 0 for every server scenario. It waits up to five seconds for READY, checks the PID-derived shared memory name and reads complete messages using independent Python struct and zlib code. Each ordinary scenario has a 60-second deadline, the build has 180 seconds and each benchmark has 600 seconds. Socket and subprocess waits also have bounds. Cleanup checks the parent's exit status and shutdown message, the absence of the process group and removal of the named object. Emergency recovery kills the group and removes any remaining test object. A forced cleanup is a failure.
+Passing the compiler flags through `CC` instruments compilation and linking, including the CRC probe and the owner-death test binary. Check the transcript and the working directory for sanitizer output, including reports from child processes.
 
-PASS means the recorded checks passed. FAIL means a check failed, a process failed or a deadline elapsed. SKIPPED means a prerequisite failed. NOT RUN means no execution evidence exists. BLOCKED means a preflight resource check prevented execution. FAIL and BLOCKED make the harness return nonzero. A Make recipe reporting Error 1 for BLOCKED is expected.
+## Regression evidence
 
-## Regression
+[The harness](../tests/test_all.py) starts fresh servers on port 0, checks READY and the PID-derived object under `/dev/shm`, and independently validates bytes and CRC with Python. Each ordinary scenario has 60 seconds, the build has 180 seconds and a benchmark has 600 seconds. A normal cleanup requires exit 0, a shutdown message, no surviving process group and no named shared object. Forced recovery fails the scenario.
 
-The [full make test transcript](results/test.txt) contains **11 PASS, 0 FAIL, 0 SKIPPED, 0 BLOCKED**. Each status below comes from that run. Assertions in [test_all.py](../tests/test_all.py) define the exact checks.
+| Scenario | Checks in every successful suite |
+|---|---|
+| build, protocol | Clean compilation with zero warnings, both static libraries, C and Python CRC vector, LIST bytes and BALANCE response |
+| functional, business | All seven commands, boundary player, prices, holdings and 11 business rejections without changes to assets |
+| security, robustness | Bad CRC, oversize, invalid opcode and status, split and combined frames, truncated input, malformed fields, embedded NUL and a 4,096-byte body |
+| reliability | Two-second idle expiry and SIGINT with 20 open sessions |
+| owner_death | 24 SIGKILLs at known lock-held positions, recovery after each, new connection, successful trade, SIGINT and cleanup |
+| shutdown_load | SIGINT during active mixed traffic, reply accounting including warm-ups and observer probes, failed and unsent counts |
+| slow_frame | One byte every 100 ms across header and body, two-second deadline, no incomplete BUY applied |
+| idle_cli | Interactive BALANCE, a 1.5-second pause against a one-second idle timeout, reconnection, one BUY and a second BALANCE |
+| capacity, cli | Busy refusal, failed warm-ups, invalid menu input, failed connects, wrong opcode in a CRC-valid warm-up reply, gate release and unsent work |
+| race | 100 BUY attempts for one unit, one success, 99 stock rejections, one balance of 9,400 and 99 of 10,000 |
+| benchmark | 100 ready workers, server peak, complete workload, correct trade count, conserved stock and money |
 
-| Scenario | Expected | Actual |
-|---|---|---|
-| build | Clean GCC build with both archives and no warnings | PASS, 0 warnings, both executables linked |
-| protocol | C and Python CRC-32 of 123456789 equals 0xCBF43926, correct LIST bytes and BALANCE response | PASS, direct C vector and Python wire checks |
-| functional | All seven commands, correct prices, player 10000 boundary, holdings, stats and EOF | PASS, BUY to 9400 and SELL to 10000 |
-| business | Reject invalid IDs and quantities, insufficient funds, stock and inventory without changing assets | PASS, 11 rejections checked against before/after snapshots |
-| security | Bad CRC and oversize close, invalid opcode and request status keep stream open, new client works | PASS, no asset change |
-| robustness | Fragmented writes, coalesced requests, truncated header/body, invalid fields, embedded NUL and 4096-byte body | PASS, subsequent requests served |
-| reliability | Two-second idle timeout, SIGINT with 20 established sessions and bounded exit | PASS, EOF and exit 0 |
-| capacity | One admitted client and a second busy refusal | PASS, opcode 0 and SERVER_BUSY, first connection still active |
-| cli | Reject invalid menu and quantity inputs, complete buy/sell, release gate after failed connections | PASS, interactive and refused-connect checks |
-| race | Stock 1, 100 BUY attempts, one winner, 99 stock rejections, conserved assets | PASS, stock 0, held 1, one balance 9400 and 99 balances 10000 |
-| benchmark | 100 threads and overlapping sockets, ≥100 children, server peak ≥100, no failures, conserved assets | PASS, 100 PPid sample, 100 server peak, 10000 completed and 0 failed |
-| Cleanup across scenarios | No surviving process group or named shared object | PASS on every normal server shutdown in the transcript |
+### Owner death and shutdown
 
-The 100-thread race reached a client socket peak of 100 and a server child peak of 48. A successful TCP connection can wait in the accept queue. With one short request per socket some children finished before later forks. The race verifies exclusivity. The longer mixed test independently verifies the 100-child requirement.
+The owner-death scenario builds a separate server with `-DTEST_OWNER_DEATH`. Only that binary pauses with SIGSTOP on a new connection's first STATS under the mutex, BUY after the balance write, or SELL after updating the trade count but before commit. The harness checks the stopped child's parent and state in `/proc` before killing it. It compares the market, player balance, inventory, successful trade count and global conservation after every death. Each normal suite ran eight of each case, for **480 lock-holder deaths across 20 suites**. A committed initial BUY remained intact. A fresh client could sell it back.
 
-## Benchmark evidence
+The shutdown test uses 12 workers and waits for real workload traffic before SIGINT. It expects the interrupted client to exit with incomplete plans. The parent prints the final request count after reaping. Every run satisfied `processed = completed + warm-up LISTs + observer STATS`. Across 20 runs that was **13,362 = 13,077 + 240 + 45**. The forced five-second cutoff and socket send timeout still limit delivery.
 
-The following are separate runs after regression. The baseline inside make test recorded 1754.774 req/s. Its data remains in test.txt. Standalone runs use stock 100000 per species, idle timeout 90 seconds and a child cap of at least the requested concurrency. Each worker repeatedly issues LIST, BALANCE, BUY one, SELL one. A separate STATS connection follows the workload. Thus the baseline server totals include 101 connections and 10001 requests, while workload completion counts exactly 10000.
+The slow-frame disconnects took **2.002–2.007 seconds** across the 20 runs. A [separate default-timeout check](results/wsl2/idle-default.txt) left the interactive client idle for 31.5 seconds, observed one reconnect before BUY, and confirmed exactly one BUY and one SELL. The balance returned to 10,000.
 
-| Target | Planned connections × requests | Created / established | Client peak / PPid sample / server peak | Completed / failed | Outcome |
-|---|---:|---:|---:|---:|---|
-| [benchmark](results/benchmark.txt) | 100 × 100 | 100 / 100 | 100 / 100 / 100 | 10000 / 0 | PASS |
-| [benchmark-heavy](results/benchmark-heavy.txt) | 1000 × 100 | 1000 / 1000 | 1000 / 1000 / 1000 | 100000 / 0 | PASS |
-| [benchmark-extreme](results/benchmark-extreme.txt) | 10000 × 100 | — | — | — | BLOCKED |
-| [benchmark-million](results/benchmark-million.txt) | 100 × 10000 | 100 / 100 | 100 / 100 / 100 | 1000000 / 0 | PASS |
+## Mixed benchmark
 
-| Target | Average latency (ms) | Maximum latency (ms) | Throughput (req/s) | Total client time (s) |
-|---|---:|---:|---:|---:|
-| benchmark | 49.792660 | 2021.579273 | 1755.033 | 5.974682 |
-| benchmark-heavy | 522.223478 | 4791.232184 | 1848.552 | 56.361501 |
-| benchmark-extreme | — | — | — | — |
-| benchmark-million | 48.373073 | 658.851710 | 2065.017 | 484.443487 |
+Each worker completes one LIST before reporting ready. After the gate opens it repeats LIST, BALANCE, BUY and SELL. Each run starts with stock 100,000 per species and a 90-second idle timeout. One final STATS adds one connection and one request. For N workers and M workload requests each, `total_requests = N × (M + 1) + 1`. This gives 201 at the race snapshot before its 100 balance checks.
 
-No errno was logged for the baseline or heavy runs. Both reported zero rejections, passed both conservation checks and cleaned up. The sustained run completed one million requests on 100 sockets, including 500000 committed trades. It logged no errno, passed conservation and cleanup checks and finished within the deadline.
+| Standalone series | Completed per run | Warm-ups | Server requests | Committed trades | Unsent / failed | Server peak | PPid sample range |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 100 × 100 | 10,000 | 100 | 10,101 | 5,000 | 0 / 0 | 100 | 87–100 |
+| 1,000 × 100 | 100,000 | 1,000 | 101,001 | 50,000 | 0 / 0 | 1,000 | 986–999 |
 
-The heavy workload had ten times as many connections as the baseline. Its throughput rose only slightly while mean latency increased from about 50 to 522 ms. Contention for the single emulated CPU, process scheduling, CRC calculation and serialization on the mutex are plausible contributors. The runs did not isolate those costs. Each PPid value is a sampled count obtained by reading /proc entries during the run, with sampling stopped once the target was observed. A scan spans time. The server's locked peak is an independent check.
+The parent updates `peak_connections` while holding the mutex. It counts registered children until they are reaped. The PPid scan spans time. It fell short in 23 of 40 baseline runs and all five heavy runs. Only the server peak determines whether the server reached the concurrency target. The harness also checks the client's ready count, peak, completions and request totals.
 
-### Why the extreme workload was blocked
+| Standalone series | Median of run p95 (ms) | Median of run p99 (ms) | Median throughput (req/s, rounded) |
+|---|---:|---:|---:|
+| 100 × 100 | 0.4044 | 0.5255 | 348,096 |
+| 1,000 × 100 | 2.6533 | 5.0914 | 320,500 |
 
-The guest reported a file descriptor soft limit of 1024 and hard limit of 4096. The client can raise the former to the latter in its own process. Ten thousand open client sockets exceed that hard limit. RLIMIT_NPROC was 4626 and threads-max was 9253, below the combined client thread and server child demand. The 32-bit address space also limits stack reservations. Preflight saw 511180 KiB available versus a safety budget of 3905536 KiB. No stress client or server was started for this target. No connection peak, error count or throughput was measured.
+Each latency percentile uses the sorted completed exchanges of one run, with one-based rank `ceil(N × p / 100)` and zero for an empty set. The table takes the median of those run-level values. Timings apply only to this loopback environment.
 
-The preflight budget is a conservative decision rule. Actual memory use varies. It reserves 64 MiB plus 384 KiB per connection, allowing 256 KiB for the thread stack and 128 KiB for process and socket overhead. The harness checks the file limit, per-user process limit, PID and task ceilings, ephemeral port range, backlog, available RAM and visible cgroup v2 limits. A small backlog is reported as a risk because the parent can drain it while connections arrive.
+- Established counts successful LIST warm-ups. Planned is target threads times workload requests per thread. Race fixes the second factor at one.
+- Sent requires a complete write. Unsent is planned minus sent. Completed requires a complete CRC-valid response, with an opcode match on success. Business rejections count as completed.
+- Failed is sent minus successes and business rejections. Success rate uses planned as the denominator.
+- Latency starts just before sending and ends after response validation. Throughput divides completed by elapsed time from gate release to the last worker finish. Total execution time also covers setup, warm-up, joins and aggregation.
 
-## Reading the metrics
+### Lock control
 
-- Target is the requested thread count. Created counts successful pthread_create calls. Established counts successful connect calls. Client peak tracks overlapping connected descriptors. Server peak counts registered children before reaping. Total connections accumulates all admitted sessions since boot.
-- Planned is target times requests per thread. Race fixes the second factor at one. Sent counts complete send_all operations. Completed counts full CRC-valid responses. A business rejection is complete. The separate INSUFFICIENT_STOCK counter verifies the race reason.
-- Failed equals sent minus completed plus completed replies outside SUCCESS and codes 2–7. A missing send or failed connection can reduce completion without increasing Failed. The harness also requires all planned requests to complete.
-- Success rate is successful divided by planned. Average and maximum latency cover complete exchanges from the start of sending through checksum verification, in milliseconds.
-- Throughput is completed divided by the time from gate release to the last worker's finish timestamp. Total execution time also covers setup, connection attempts, joins and aggregation through reporting. The C timings use CLOCK_MONOTONIC.
-- Every species must satisfy `stock + held = initial stock`. All reported totals must be nonnegative. The check `total_balance + sum(held × price) = 100000000` covers both cash and purchases. Complete mixed cycles restore the initial cash. The race also checks all 100 individual balances.
+For each species the harness requires `stock + held = initial stock`. Cash plus the value of all holdings must equal 100,000,000. Full mixed cycles also restore cash to its starting value. The one-unit race checks a specific result and can pass even with missing synchronization.
 
-## Scope of the evidence
+In a [separate negative control](results/wsl2/control.txt), only the calls to `lock_state` and `unlock_state` inside `process_request` were removed from a temporary source copy. All five `make benchmark` trials first failed the server request count check. The harness had already printed STATS, so a separate calculation checked each species against 100,000. All five snapshots had at least one stock discrepancy. Cash plus holdings remained constant. These outcomes demonstrate the value of checking both counters and assets under mixed load. The timing of a race can vary across machines.
 
-The suite does not inject a failed fork, a failed pthread_create, a SIGKILL while holding the mutex or a network partition. The normal SIGINT path, idle timeout, capacity refusal, failed connects and peer disconnects are exercised. The shared mapping is inherited after fork, so the optional shm_open_existing helper is compiled but unused in these paths. Team contributions, publication and [runtime screenshots](demo.md) require separate evidence.
+## Additional checks and limits
+
+The [supplemental transcript](results/wsl2/supplemental.txt) covers checks run separately with temporary test helpers.
+
+- A known set of 100 samples split across partially filled worker buffers gave p95 of 95 and p99 of 99. Empty samples returned zero.
+- A linker wrapper injected EMFILE, ENFILE, ENOBUFS, ENOMEM and EPROTO into consecutive accept calls. The server logged all five warnings and served a subsequent LIST.
+- Four failed warm-ups left 12 unsent and zero failed requests. A test peer closed after reading a BUY or SELL. The client exited without submitting either trade again.
+- Killing a server parent caused the connected child to close its socket and exit. The test removed the orphaned shared memory name. A parent killed with SIGKILL cannot perform its own unlink.
+
+Resource checks precede each benchmark. They examine file and task limits, PID and port ranges, backlog, memory and visible cgroup v2 quotas. The memory budget includes 64 MiB, 384 KiB per worker and eight bytes per planned latency sample. BLOCKED means preflight prevented execution. FAIL means a check or execution failed. Both return nonzero. SKIPPED means a prerequisite failed.
+
+**NOT RUN** for this revision on bare-metal Linux, for `benchmark-extreme` and `benchmark-million`, and for forced fork or pthread creation failures. Older logs directly under `docs/results/` describe earlier i686 emulator runs. Team names and [execution screenshots](demo.md) remain pending.

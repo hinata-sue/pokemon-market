@@ -6,6 +6,7 @@ import platform
 import re
 import resource
 import select
+import shlex
 import signal
 import socket
 import struct
@@ -111,8 +112,8 @@ def group_exists(pid):
 
 
 @contextlib.contextmanager
-def server(*args):
-    cmd = ["build/server", "--port", "0", *args]
+def server(*args, executable="build/server", shutdown=None):
+    cmd = [executable, "--port", "0", *args]
     sys.stdout.flush()
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=sys.stdout,
                             text=True, start_new_session=True)
@@ -136,6 +137,8 @@ def server(*args):
                   (proc.returncode, output))
             check(not group_exists(proc.pid), "Child process remains")
             check(not shm.exists(), f"Residual shared memory: {shm}")
+            if shutdown is not None:
+                shutdown["total_requests"] = int(re.search(r"Shutdown total_requests=(\d+)", output)[1])
             print("Cleanup: PASS (exit 0, no process group, no shared memory)")
         except BaseException:
             kill_group(proc)
@@ -180,7 +183,9 @@ def protocol():
 int main(void) {
     return crc32_bytes((const uint8_t *)"123456789", 9) != 0xCBF43926u;
 }'''
-    subprocess.run(["gcc", "-std=c11", "-Iprotocol", "-x", "c", "-", "-x", "none",
+    # 測試用小程式也要連結與主程式相同的 sanitizer runtime。
+    compiler = shlex.split(os.environ.get("CC", "gcc"))
+    subprocess.run([*compiler, "-std=c11", "-Iprotocol", "-x", "c", "-", "-x", "none",
                     "build/libprotocol.a", "-o", "build/crc_test"],
                    input=source, text=True, timeout=30, check=True)
     subprocess.run(["build/crc_test"], timeout=5, check=True)
@@ -279,12 +284,149 @@ def reliability():
             check(sock.recv(1) == b"", "Shutdown EOF")
 
 
+def stopped_child(parent):
+    # 只挑這個測試 server 已停在持鎖檢查點的子行程。
+    path = Path(f"/proc/{parent}/task/{parent}/children")
+    end = time.monotonic() + 4
+    while time.monotonic() < end:
+        for pid in path.read_text().split():
+            try:
+                status = Path(f"/proc/{pid}/status").read_text()
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            if re.search(r"^State:\s+T\b", status, re.M) and re.search(
+                    rf"^PPid:\s+{parent}$", status, re.M):
+                return int(pid)
+        time.sleep(0.005)
+    raise TimeoutError("Child did not stop while holding the mutex")
+
+
+def owner_death():
+    exe = "build/server_owner_death"
+    compiler = shlex.split(os.environ.get("CC", "gcc"))
+    subprocess.run([*compiler, "-std=c11", "-Wall", "-Wextra", "-D_POSIX_C_SOURCE=200809L",
+                    "-DTEST_OWNER_DEATH", "-Ilibrary", "-Iprotocol", "server/server.c",
+                    "build/libprotocol.a", "build/libcommon.a", "-pthread", "-lrt", "-o", exe],
+                   timeout=30, check=True)
+    with server(executable=exe) as (proc, port), connect(port) as observer:
+        # 先用 LIST 通過第一筆請求，再建立一隻可供 SELL 的持有量。
+        ask(observer, 1)
+        ask(observer, 4, BUY_ONE)
+        before = assets(observer)
+        for op in (6, 4, 5) * 8:
+            with connect(port) as victim:
+                victim.sendall(packet(op, "" if op == 6 else BUY_ONE))
+                os.kill(stopped_child(proc.pid), signal.SIGKILL)
+                check(victim.recv(1) == b"", "Killed child still serving")
+            s = stats(observer)
+            conservation(s, 100)
+            check(s["successful_trades"] == 1 and assets(observer) == before, (op, s))
+        with connect(port) as fresh:
+            check(assets(fresh) == before, "New connection after owner death")
+            ask(fresh, 5, BUY_ONE)
+            conservation(stats(fresh), 100)
+        print("SIGKILL under lock: 8 STATS, 8 partial BUY, 8 uncommitted SELL")
+        proc.send_signal(signal.SIGINT)
+        check(proc.wait(timeout=7) == 0, "SIGINT after recovery")
+
+
+def shutdown_load():
+    n, m = 12, 100000
+    final = {}
+    with server(shutdown=final) as (proc, port), connect(port) as observer:
+        cmd = ["build/client", "--stress", "--threads", str(n), "--requests", str(m),
+               "--port", str(port)]
+        client = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  text=True, start_new_session=True)
+        try:
+            # 使用 STATS 確認已通過 gate 並開始正式流量，另計每次探測。
+            probes = 0
+            while True:
+                probes += 1
+                if stats(observer)["total_requests"] - probes >= n + 50:
+                    break
+                check(client.poll() is None, "Stress client stopped before SIGINT")
+                time.sleep(0.005)
+            proc.send_signal(signal.SIGINT)
+            output, _ = client.communicate(timeout=12)
+            check(proc.wait(timeout=7) == 0, "Shutdown under load")
+        finally:
+            if client.poll() is None:
+                kill_group(client)
+            client.stdout.close()
+    metrics = counters(output)
+    check(client.returncode == 1 and metrics.get("Connections Established") == n, output)
+    check(0 < metrics["Completed Requests"] < n * m, output)
+    check(metrics["Unsent Requests"] == n * m - metrics["Sent Requests"], output)
+    completed = metrics["Completed Requests"]
+    check(metrics["Failed Requests"] == metrics["Sent Requests"] - completed, output)
+    check(metrics["Successful Operations"] == completed, output)
+    print("Shutdown processed:", final["total_requests"], "completed:", completed,
+          "warm-ups:", n, "STATS probes:", probes)
+    check(final["total_requests"] == completed + n + probes, "Missing shutdown response")
+
+
+def slow_frame():
+    with server("--idle-timeout", "2") as (_, port), connect(port) as sock:
+        ask(sock, 1)
+        start = time.monotonic()
+        try:
+            for byte in packet(4, BUY_ONE):
+                sock.sendall(bytes([byte]))
+                if select.select([sock], [], [], 0.1)[0]:
+                    break
+            check(sock.recv(1) == b"", "Unexpected response to incomplete frame")
+        except (BrokenPipeError, ConnectionResetError):
+            # 期限屆滿時若仍有新資料抵達，Linux 也可能以 RST 結束連線。
+            pass
+        elapsed = time.monotonic() - start
+        check(1.8 <= elapsed < 2.8, ("Frame deadline", elapsed))
+        with connect(port) as fresh:
+            check(stats(fresh)["successful_trades"] == 0, "Incomplete BUY applied")
+        print(f"Slow header and body disconnected after {elapsed:.3f} s")
+
+
+def idle_cli():
+    with server("--idle-timeout", "1") as (_, port):
+        cmd = ["build/client", "--interactive", "--player", "1", "--port", str(port)]
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True) as client:
+            try:
+                client.stdin.write("2\n")
+                client.stdin.flush()
+                first = b""
+                while b"balance=10000" not in first:
+                    check(select.select([client.stdout], [], [], 5)[0], "Menu timeout")
+                    chunk = os.read(client.stdout.fileno(), 4096)
+                    check(chunk, "Client exited before idle period")
+                    first += chunk
+                time.sleep(1.5)
+                output, _ = client.communicate("4\n25\n1\n2\n7\n", timeout=10)
+            finally:
+                if client.poll() is None:
+                    client.kill()
+        check(client.returncode == 0 and "Reconnected" in output
+              and output.count("balance=9400") == 2, output)
+        with connect(port) as fresh:
+            s = stats(fresh)
+            check(s["successful_trades"] == 1 and s["total_connections"] == 3, s)
+
+
 def capacity():
     with server("--max-clients", "1") as (_, port), connect(port) as sock:
         ask(sock, 1)
         with connect(port) as extra:
             response(extra, 0, 10)
             check(extra.recv(1) == b"", "Busy EOF")
+        # connect 成功但 LIST 暖身失敗，所有 worker 都必須回報並離開 gate。
+        cmd = ["build/client", "--stress", "--threads", "4", "--requests", "3",
+               "--port", str(port)]
+        failed = subprocess.run(cmd, text=True, capture_output=True, timeout=25)
+        metrics = counters(failed.stdout)
+        check(failed.returncode == 1 and metrics["Threads Created"] == 4
+              and metrics["Connections Established"] == metrics["Sent Requests"] == 0
+              and metrics["Unsent Requests"] == 12 and "Start gate timed out" not in failed.stderr,
+              (failed.stdout, failed.stderr))
         check(stats(sock)["active_connections"] == 1, "Capacity")
 
 
@@ -298,8 +440,43 @@ def cli():
     # 在已關閉的 port 驗證 connect 失敗時 gate 能結束。
     failed = subprocess.run(["build/client", "--stress", "--threads", "4", "--requests", "1",
                              "--port", str(port)], text=True, capture_output=True, timeout=25)
-    check(failed.returncode != 0 and "Connections Established: 0\n" in failed.stdout,
+    check(failed.returncode != 0 and "Connections Established: 0\n" in failed.stdout
+          and "Unsent Requests: 4\n" in failed.stdout and "Failed Requests: 0\n" in failed.stdout,
           failed.stdout)
+
+    # CRC 正確但 opcode 不符也不能放行。暖身失敗仍應喚醒主執行緒。
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        listener.settimeout(5)
+        cmd = ["build/client", "--stress", "--threads", "1", "--requests", "3",
+               "--port", str(listener.getsockname()[1])]
+        with subprocess.Popen(cmd, text=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE) as client:
+            try:
+                with listener.accept()[0] as peer:
+                    peer.settimeout(5)
+                    check(read_exact(peer, 12) == packet(1), "Expected warm-up LIST")
+                    peer.sendall(packet(2, "player_id=1 balance=10000"))
+                    check(peer.recv(1) == b"", "Workload started after mismatched warm-up")
+                output, errors = client.communicate(timeout=5)
+            finally:
+                if client.poll() is None:
+                    client.kill()
+        metrics = counters(output)
+        check(client.returncode == 1 and metrics["Connections Established"] == 0
+              and metrics["Unsent Requests"] == 3 and metrics["Sent Requests"] == 0,
+              (output, errors))
+
+
+def counters(text):
+    metrics = {}
+    for line in text.splitlines():
+        key, sep, value = line.partition(": ")
+        if sep and value.isdecimal():
+            metrics[key] = int(value)
+    return metrics
+
 
 def stress(proc, port, n, m, race=False):
     cmd = ["build/client", "--stress", "--port", str(port), "--threads", str(n),
@@ -324,11 +501,7 @@ def stress(proc, port, n, m, race=False):
             print(text, end="")
             if not race:
                 print("Observed child count (PPid sample):", high)
-    metrics = {}
-    for line in text.splitlines():
-        key, sep, value = line.partition(": ")
-        if sep and value.isdecimal():
-            metrics[key] = int(value)
+    metrics = counters(text)
     with connect(port) as sock:
         s = stats(sock)
     print("Server peak:", s["peak_connections"])
@@ -336,13 +509,18 @@ def stress(proc, port, n, m, race=False):
     check(client.returncode == 0, f"Client exit {client.returncode}")
     expected = {"Target Connections": n, "Threads Created": n, "Connections Established": n,
                 "Peak Concurrent Connections (client)": n, "Planned Requests": n * m,
-                "Sent Requests": n * m, "Completed Requests": n * m, "Failed Requests": 0}
+                "Sent Requests": n * m, "Completed Requests": n * m, "Failed Requests": 0,
+                "Unsent Requests": 0}
+    check(s["peak_connections"] >= n, "Concurrency goal missed")
+    check(s["total_requests"] == n + n * m + 1, "Warm-up or workload count mismatch")
+    latency = [float(re.search(rf"^{key} Latency: ([0-9.]+) ms$", text, re.M)[1])
+               for key in ("P95", "P99", "Max")]
+    check(0 <= latency[0] <= latency[1] <= latency[2], latency)
     if race:
         expected.update({"Successful Operations": 1, "Rejected Operations": n - 1,
                          "INSUFFICIENT_STOCK": n - 1})
     else:
         expected.update({"Successful Operations": n * m, "Rejected Operations": 0})
-        check(high >= n and s["peak_connections"] >= n, "Concurrency goal missed")
     for key, value in expected.items():
         check(metrics.get(key) == value, (key, metrics.get(key), value))
     return s
@@ -368,7 +546,7 @@ def read_limit(name):
     return Path("/proc/sys", name).read_text().strip()
 
 
-def preflight(n):
+def preflight(n, m):
     soft, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
     procs, _ = resource.getrlimit(resource.RLIMIT_NPROC)
     pid_max = int(read_limit("kernel/pid_max"))
@@ -418,7 +596,7 @@ def preflight(n):
                     if key == "memory":
                         available = min(available, left // 1024)
             path = path.parent
-    budget = 65536 + n * 384
+    budget = 65536 + n * 384 + (n * m * 8 + 1023) // 1024
     print("Safety budget (KiB):", budget)
     if available < budget:
         issues.append("Insufficient available memory for stack, process and socket budget")
@@ -437,7 +615,7 @@ def benchmark(target):
     with path.open("w", encoding="utf-8") as output, contextlib.redirect_stdout(output):
         print("Target:", target, "connections:", n, "requests/thread:", m, "timeout:", TIMEOUT)
         try:
-            issues = preflight(n)
+            issues = preflight(n, m)
             output.flush()
             print(output.name, file=sys.__stdout__, flush=True)
             preamble = output.tell()
@@ -486,6 +664,14 @@ def run(name):
             robustness()
         elif name == "reliability":
             reliability()
+        elif name == "owner_death":
+            owner_death()
+        elif name == "shutdown_load":
+            shutdown_load()
+        elif name == "slow_frame":
+            slow_frame()
+        elif name == "idle_cli":
+            idle_cli()
         elif name == "capacity":
             capacity()
         elif name == "cli":
@@ -506,7 +692,8 @@ def main():
     RESULTS.mkdir(parents=True, exist_ok=True)
     signal.signal(signal.SIGALRM, deadline_expired)
     names = sys.argv[1:] or ["build", "protocol", "functional", "business", "security",
-                            "robustness", "reliability", "capacity", "cli", "race", "benchmark"]
+                            "robustness", "reliability", "owner_death", "shutdown_load",
+                            "slow_frame", "idle_cli", "capacity", "cli", "race", "benchmark"]
     counts = dict.fromkeys(("PASS", "FAIL", "SKIPPED", "BLOCKED"), 0)
     built = True
     for name in names:

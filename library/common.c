@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -10,11 +11,28 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
+
+void log_message(const char *level, const char *format, ...)
+{
+    int saved = errno;
+    time_t now = time(NULL);
+    struct tm local;
+    char stamp[32] = "unknown-time", text[512];
+    if (localtime_r(&now, &local))
+        strftime(stamp, sizeof(stamp), "%Y-%m-%dT%H:%M:%S%z", &local);
+    va_list args;
+    va_start(args, format);
+    vsnprintf(text, sizeof(text), format, args);
+    va_end(args);
+    fprintf(stderr, "%s pid=%ld %s %s\n", stamp, (long)getpid(), level, text);
+    errno = saved;
+}
 
 void log_error(const char *operation, int error)
 {
-    fprintf(stderr, "%s: errno=%d (%s)\n", operation, error, strerror(error));
+    log_message("ERROR", "%s: errno=%d (%s)", operation, error, strerror(error));
 }
 
 void raise_fd_limit(void)
@@ -31,7 +49,7 @@ void raise_fd_limit(void)
             return;
         }
     }
-    fprintf(stderr, "RLIMIT_NOFILE soft=%llu\n", (unsigned long long)limit.rlim_cur);
+    log_message("INFO", "RLIMIT_NOFILE soft=%llu", (unsigned long long)limit.rlim_cur);
 }
 
 int set_socket_timeout(int fd, int seconds)
@@ -84,7 +102,7 @@ int create_listen_socket(uint16_t *port)
     return fd;
 }
 
-// 正常訊號中斷時重試，關機時讓 child 離開。逾時保留 EAGAIN 給呼叫端。
+// EINTR 後重試。已執行請求的回覆傳入 NULL，避免停止旗標中斷傳送。
 ssize_t send_all(int fd, const void *buffer, size_t length, const volatile sig_atomic_t *stop)
 {
     const uint8_t *bytes = buffer;
@@ -104,11 +122,44 @@ ssize_t send_all(int fd, const void *buffer, size_t length, const volatile sig_a
     return sent;
 }
 
-ssize_t recv_all(int fd, void *buffer, size_t length, const volatile sig_atomic_t *stop)
+static int64_t monotonic_ns(void)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+        return -1;
+    // 先擴成 64 位元，避免在 32 位元 time_t 上加長逾時造成溢位。
+    return (int64_t)now.tv_sec * 1000000000 + now.tv_nsec;
+}
+
+static int receive_timeout(int fd, const ReceiveDeadline *deadline)
+{
+    // 新封包先還原閒置逾時。收到首批資料後只准等待剩餘時間。
+    struct timeval tv = {.tv_sec = deadline->seconds};
+    if (deadline->end_ns) {
+        int64_t now = monotonic_ns();
+        if (now < 0)
+            return -1;
+        int64_t ns = deadline->end_ns - now;
+        if (ns <= 0) {
+            errno = EAGAIN;
+            return -1;
+        }
+        // 向上取整，避免零值使 SO_RCVTIMEO 失效。
+        int64_t us = (ns + 999) / 1000;
+        tv.tv_sec = us / 1000000;
+        tv.tv_usec = us % 1000000;
+    }
+    return setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+}
+
+ssize_t recv_all(int fd, void *buffer, size_t length, ReceiveDeadline *deadline,
+                 const volatile sig_atomic_t *stop)
 {
     uint8_t *bytes = buffer;
     size_t received = 0;
     while (received < length) {
+        if (receive_timeout(fd, deadline) < 0)
+            return -1;
         if (stop && *stop) {
             errno = EINTR;
             return -1;
@@ -118,6 +169,15 @@ ssize_t recv_all(int fd, void *buffer, size_t length, const volatile sig_atomic_
             continue;
         if (n <= 0)
             return n;
+        int64_t now = monotonic_ns();
+        if (now < 0)
+            return -1;
+        if (!deadline->end_ns) {
+            deadline->end_ns = now + (int64_t)deadline->seconds * 1000000000;
+        } else if (now >= deadline->end_ns) {
+            errno = EAGAIN;
+            return -1;
+        }
         received += n;
     }
     return received;

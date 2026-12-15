@@ -35,7 +35,7 @@ An independent encoder and a complete receive loop are in [test_all.py](../tests
 
 Keys are case sensitive. Separate fields by exactly one ASCII space in the listed order. Use decimal digits, with no surrounding whitespace, plus sign, extra field or NUL. Leading zeros are read in base 10. A leading minus is parsed on integers so that out-of-range values can be rejected. IDs and quantities parse as signed C int. Numeric player IDs outside 1–10000 produce INVALID_PLAYER. Unknown numeric species produce INVALID_POKEMON. Missing or malformed ID fields produce INVALID_REQUEST. A nonnumeric or unrepresentable quantity produces INVALID_QUANTITY. Extra characters after a parsed number are a format error. Quantities must be 1–100 inclusive.
 
-Each success has status 0 and echoes the request opcode. Examples show independent requests or a fresh account as indicated. Empty means zero bytes.
+Each success has status 0 and echoes the request opcode. The client checks that echo, including for the initial stress LIST. A mismatched success ends the session. Examples show independent requests or a fresh account as indicated. Empty means zero bytes.
 
 | Opcode | Command | Request | Success |
 |---:|---|---|---|
@@ -59,13 +59,13 @@ id=133 name=Eevee price=800 stock=100
 
 STATS returns one `key=decimal` per line, including a final LF. Keys appear in this order.
 
-- `total_requests` counts complete in-bounds, checksum-valid frames, including malformed commands and this STATS request.
+- `total_requests` counts complete in-bounds, checksum-valid frames that enter processing, including malformed commands, each stress worker's warm-up LIST and this STATS request. On a fresh server a completed N-worker run of M requests each followed by one STATS gives `N × (M + 1) + 1`. For example, 100 × 100 yields 10,101 and 1,000 × 100 yields 101,001.
 - `successful_trades` counts committed BUY and SELL operations. `rejected_trades` counts those opcodes returning 2–7.
 - `active_connections` counts registered, unreaped children. `peak_connections` is their high-water mark. `total_connections` counts successful forks since startup, including the observer. A busy refusal creates no child.
 - `total_balance` is the sum over every player.
 - For each ID in order 1, 4, 7, 25, 133, read `stock_<id>`, then `held_<id>`. These denote available units and units held by all players. For example, a purchase of one Pikachu from the default fresh market yields `stock_25=99` and `held_25=1`.
 
-The complete snapshot is taken under one lock. All other single-line bodies omit LF. No operation persists across server restarts.
+The complete snapshot is taken under one robust process-shared lock. If a child dies during a trade, recovery restores any pending changes before the next snapshot. The interrupted frame can count as a request even when the trade was rolled back. All other single-line bodies omit LF. No operation persists across server restarts.
 
 ## Status and recovery
 
@@ -85,4 +85,8 @@ Errors carry exactly `error=<STATUS_NAME>`, for example `error=INVALID_CHECKSUM`
 | 9 | INTERNAL_ERROR | Arithmetic safety check failed, continue |
 | 10 | SERVER_BUSY | Server at capacity, close |
 
-Statuses 2–7 are business rejections. Other nonzero statuses are protocol or server errors. When both money and stock are insufficient, BUY checks money first. Rejected requests leave assets unchanged. EOF, an incomplete frame or an idle timeout ends the session without a guaranteed reply. The default timeout is 30 seconds per blocking socket call. If a reply is lost, check assets before retrying because a completed trade may already have taken effect.
+Statuses 2–7 are business rejections. Other nonzero statuses are protocol or server errors. When both money and stock are insufficient, BUY checks money first. Rejected requests leave assets unchanged.
+
+The server waits up to `--idle-timeout` seconds for the next frame to start (default 30). Once it receives the first byte, one CLOCK_MONOTONIC deadline of the same duration covers the remaining header and body. Additional bytes cannot extend it. EOF or expiry ends the session without processing an incomplete frame. The client applies the same framing rule to responses with 30 seconds in interactive mode and 15 in stress mode.
+
+During shutdown the server attempts to finish replies for processed requests, subject to the socket send timeout and the parent's five-second grace period. The interactive client can reconnect before a new command when EOF is already visible. It never automatically repeats a submitted BUY or SELL. Check assets after a lost reply because a completed trade may already have taken effect.

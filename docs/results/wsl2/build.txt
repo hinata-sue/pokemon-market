@@ -1,0 +1,26 @@
+Start (UTC): 2026-12-15 07:40:04
+PRETTY_NAME="Ubuntu 26.04.1 LTS"
+Linux 6.18.58.1-microsoft-standard-WSL2 x86_64
+Logical CPUs: 16
+glibc 2.43
+gcc-12 (Debian 12.2.0-14+deb12u1) 12.2.0
+GNU Make 4.4.1
+GNU ar (GNU Binutils for Ubuntu) 2.46
+Python 3.14.4
+Traffic: IPv4 loopback (127.0.0.1)
+Build: temporary GCC sysroot (Debian 12 amd64), WSL2 Ubuntu glibc at runtime
+make clean && make
+rm -rf build
+mkdir -p build/obj
+gcc -Iprotocol -Ilibrary -std=c11 -Wall -Wextra -pthread -D_POSIX_C_SOURCE=200809L -MMD -MP -c server/server.c -o build/obj/server.o
+gcc -Iprotocol -Ilibrary -std=c11 -Wall -Wextra -pthread -D_POSIX_C_SOURCE=200809L -MMD -MP -c protocol/protocol.c -o build/obj/protocol.o
+ar rcs build/libprotocol.a build/obj/protocol.o
+gcc -Iprotocol -Ilibrary -std=c11 -Wall -Wextra -pthread -D_POSIX_C_SOURCE=200809L -MMD -MP -c library/common.c -o build/obj/common.o
+ar rcs build/libcommon.a build/obj/common.o
+gcc build/obj/server.o build/libprotocol.a build/libcommon.a -pthread -lrt -o build/server
+gcc -Iprotocol -Ilibrary -std=c11 -Wall -Wextra -pthread -D_POSIX_C_SOURCE=200809L -MMD -MP -c client/client.c -o build/obj/client.o
+gcc build/obj/client.o build/libprotocol.a build/libcommon.a -pthread -lrt -o build/client
+	linux-vdso.so.1 (0x0000733d86914000)
+	libc.so.6 => /usr/lib/x86_64-linux-gnu/libc.so.6 (0x0000733d86600000)
+	/lib64/ld-linux-x86-64.so.2 (0x0000733d86916000)
+Finish (UTC): 2026-12-15 07:42:36

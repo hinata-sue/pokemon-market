@@ -1,0 +1,285 @@
+Negative control only. This is a temporary, deliberately unlocked copy, excluded from acceptance.
+Linux 6.18.58.1-microsoft-standard-WSL2 x86_64
+gcc-12 (Debian 12.2.0-14+deb12u1) 12.2.0
+Makefile: OK
+client/client.c: OK
+server/server.c: OK
+library/common.c: OK
+library/common.h: OK
+protocol/protocol.c: OK
+protocol/protocol.h: OK
+tests/test_all.py: OK
+--- server/server.c
++++ temporary/server/server.c
+@@ -208,7 +208,6 @@
+
+ static int process_request(int op, Request r, int status, Snapshot *s)
+ {
+-    lock_state();
+     state->counters.total_requests++;
+     if (status == SUCCESS) {
+         if (op == STATS || op == LIST) {
+@@ -240,7 +239,6 @@
+     if ((op == BUY || op == SELL) && status >= INVALID_PLAYER &&
+         status <= INSUFFICIENT_INVENTORY)
+         state->counters.rejected_trades++;
+-    unlock_state();
+     return status;
+ }
+
+
+rm -rf build
+mkdir -p build/obj
+gcc -Iprotocol -Ilibrary -std=c11 -Wall -Wextra -pthread -D_POSIX_C_SOURCE=200809L -MMD -MP -c server/server.c -o build/obj/server.o
+gcc -Iprotocol -Ilibrary -std=c11 -Wall -Wextra -pthread -D_POSIX_C_SOURCE=200809L -MMD -MP -c protocol/protocol.c -o build/obj/protocol.o
+ar rcs build/libprotocol.a build/obj/protocol.o
+gcc -Iprotocol -Ilibrary -std=c11 -Wall -Wextra -pthread -D_POSIX_C_SOURCE=200809L -MMD -MP -c library/common.c -o build/obj/common.o
+ar rcs build/libcommon.a build/obj/common.o
+gcc build/obj/server.o build/libprotocol.a build/libcommon.a -pthread -lrt -o build/server
+gcc -Iprotocol -Ilibrary -std=c11 -Wall -Wextra -pthread -D_POSIX_C_SOURCE=200809L -MMD -MP -c client/client.c -o build/obj/client.o
+gcc build/obj/client.o build/libprotocol.a build/libcommon.a -pthread -lrt -o build/client
+Negative control trial 1: make benchmark
+python3 tests/test_all.py benchmark
+docs/results/benchmark.txt
+Target: benchmark connections: 100 requests/thread: 100 timeout: 600
+System: Linux 6.18.58.1-microsoft-standard-WSL2 x86_64 CPUs: 16 Python: 3.14.4
+ulimit -n: 10240 hard: 1048576
+ulimit -u: 47481
+/proc/sys/kernel/pid_max: 4194304
+/proc/sys/kernel/threads-max: 94963
+/proc/sys/net/ipv4/ip_local_port_range: 32768 60999
+/proc/sys/net/core/somaxconn: 4096
+MemAvailable (KiB): 11124552
+Safety budget (KiB): 104015
+Possible bottlenecks: fork, shared mutex, scheduler, TCP and CRC CPU cost
+READY port=39559 shm=/pokemon_trading_62581
+2026-12-15T15:42:49+0800 pid=62582 INFO RLIMIT_NOFILE soft=1048576
+Target Connections: 100
+Threads Created: 100
+Connections Established: 100
+Peak Concurrent Connections (client): 100
+Planned Requests: 10000
+Sent Requests: 10000
+Unsent Requests: 0
+Completed Requests: 10000
+Successful Operations: 10000
+Rejected Operations: 0
+INSUFFICIENT_STOCK: 0
+Failed Requests: 0
+Success Rate: 100.0000 %
+Average Latency: 0.164207 ms
+P95 Latency: 0.364700 ms
+P99 Latency: 0.544600 ms
+Max Latency: 4.618801 ms
+Throughput: 351404.905 req/s
+Total Execution Time: 0.055921 s
+Observed child count (PPid sample): 99
+Server peak: 100
+Server STATS: {'total_requests': 9931, 'successful_trades': 4978, 'rejected_trades': 0, 'active_connections': 1, 'peak_connections': 100, 'total_connections': 101, 'total_balance': 100000000, 'stock_1': 100000, 'held_1': 0, 'stock_4': 99999, 'held_4': 0, 'stock_7': 100000, 'held_7': 0, 'stock_25': 100000, 'held_25': 0, 'stock_133': 100000, 'held_133': 0}
+Cleanup: PASS (exit 0, no process group, no shared memory)
+Failure: AssertionError('Warm-up or workload count mismatch')
+Observed errno: none logged
+Outcome: FAIL
+benchmark: FAIL
+Total: 1 {'PASS': 0, 'FAIL': 1, 'SKIPPED': 0, 'BLOCKED': 0}
+make: *** [Makefile:41: benchmark] Error 1
+Exit code 2
+Stock + held minus initial by species: {1: 0, 4: -1, 7: 0, 25: 0, 133: 0}
+Cash plus holdings minus initial: 0
+Observed conservation violation: True
+Negative control trial 2: make benchmark
+python3 tests/test_all.py benchmark
+docs/results/benchmark.txt
+Target: benchmark connections: 100 requests/thread: 100 timeout: 600
+System: Linux 6.18.58.1-microsoft-standard-WSL2 x86_64 CPUs: 16 Python: 3.14.4
+ulimit -n: 10240 hard: 1048576
+ulimit -u: 47481
+/proc/sys/kernel/pid_max: 4194304
+/proc/sys/kernel/threads-max: 94963
+/proc/sys/net/ipv4/ip_local_port_range: 32768 60999
+/proc/sys/net/core/somaxconn: 4096
+MemAvailable (KiB): 11109056
+Safety budget (KiB): 104015
+Possible bottlenecks: fork, shared mutex, scheduler, TCP and CRC CPU cost
+READY port=41331 shm=/pokemon_trading_62787
+2026-12-15T15:42:49+0800 pid=62788 INFO RLIMIT_NOFILE soft=1048576
+Target Connections: 100
+Threads Created: 100
+Connections Established: 100
+Peak Concurrent Connections (client): 100
+Planned Requests: 10000
+Sent Requests: 10000
+Unsent Requests: 0
+Completed Requests: 10000
+Successful Operations: 10000
+Rejected Operations: 0
+INSUFFICIENT_STOCK: 0
+Failed Requests: 0
+Success Rate: 100.0000 %
+Average Latency: 0.183959 ms
+P95 Latency: 0.388200 ms
+P99 Latency: 0.484400 ms
+Max Latency: 3.506200 ms
+Throughput: 338721.248 req/s
+Total Execution Time: 0.073588 s
+Observed child count (PPid sample): 96
+Server peak: 100
+Server STATS: {'total_requests': 9930, 'successful_trades': 4973, 'rejected_trades': 0, 'active_connections': 1, 'peak_connections': 100, 'total_connections': 101, 'total_balance': 100000000, 'stock_1': 99999, 'held_1': 0, 'stock_4': 99999, 'held_4': 0, 'stock_7': 99999, 'held_7': 0, 'stock_25': 100000, 'held_25': 0, 'stock_133': 99999, 'held_133': 0}
+Cleanup: PASS (exit 0, no process group, no shared memory)
+Failure: AssertionError('Warm-up or workload count mismatch')
+Observed errno: none logged
+Outcome: FAIL
+benchmark: FAIL
+Total: 1 {'PASS': 0, 'FAIL': 1, 'SKIPPED': 0, 'BLOCKED': 0}
+make: *** [Makefile:41: benchmark] Error 1
+Exit code 2
+Stock + held minus initial by species: {1: -1, 4: -1, 7: -1, 25: 0, 133: -1}
+Cash plus holdings minus initial: 0
+Observed conservation violation: True
+Negative control trial 3: make benchmark
+python3 tests/test_all.py benchmark
+docs/results/benchmark.txt
+Target: benchmark connections: 100 requests/thread: 100 timeout: 600
+System: Linux 6.18.58.1-microsoft-standard-WSL2 x86_64 CPUs: 16 Python: 3.14.4
+ulimit -n: 10240 hard: 1048576
+ulimit -u: 47481
+/proc/sys/kernel/pid_max: 4194304
+/proc/sys/kernel/threads-max: 94963
+/proc/sys/net/ipv4/ip_local_port_range: 32768 60999
+/proc/sys/net/core/somaxconn: 4096
+MemAvailable (KiB): 11150944
+Safety budget (KiB): 104015
+Possible bottlenecks: fork, shared mutex, scheduler, TCP and CRC CPU cost
+READY port=36385 shm=/pokemon_trading_62993
+2026-12-15T15:42:50+0800 pid=62994 INFO RLIMIT_NOFILE soft=1048576
+Target Connections: 100
+Threads Created: 100
+Connections Established: 100
+Peak Concurrent Connections (client): 100
+Planned Requests: 10000
+Sent Requests: 10000
+Unsent Requests: 0
+Completed Requests: 10000
+Successful Operations: 10000
+Rejected Operations: 0
+INSUFFICIENT_STOCK: 0
+Failed Requests: 0
+Success Rate: 100.0000 %
+Average Latency: 0.133690 ms
+P95 Latency: 0.353700 ms
+P99 Latency: 0.529400 ms
+Max Latency: 5.935400 ms
+Throughput: 332773.143 req/s
+Total Execution Time: 0.062064 s
+Observed child count (PPid sample): 100
+Server peak: 100
+Server STATS: {'total_requests': 9907, 'successful_trades': 4974, 'rejected_trades': 0, 'active_connections': 1, 'peak_connections': 100, 'total_connections': 101, 'total_balance': 100000000, 'stock_1': 100001, 'held_1': 0, 'stock_4': 100001, 'held_4': 0, 'stock_7': 100000, 'held_7': 0, 'stock_25': 100001, 'held_25': 0, 'stock_133': 100000, 'held_133': 0}
+Cleanup: PASS (exit 0, no process group, no shared memory)
+Failure: AssertionError('Warm-up or workload count mismatch')
+Observed errno: none logged
+Outcome: FAIL
+benchmark: FAIL
+Total: 1 {'PASS': 0, 'FAIL': 1, 'SKIPPED': 0, 'BLOCKED': 0}
+make: *** [Makefile:41: benchmark] Error 1
+Exit code 2
+Stock + held minus initial by species: {1: 1, 4: 1, 7: 0, 25: 1, 133: 0}
+Cash plus holdings minus initial: 0
+Observed conservation violation: True
+Negative control trial 4: make benchmark
+python3 tests/test_all.py benchmark
+docs/results/benchmark.txt
+Target: benchmark connections: 100 requests/thread: 100 timeout: 600
+System: Linux 6.18.58.1-microsoft-standard-WSL2 x86_64 CPUs: 16 Python: 3.14.4
+ulimit -n: 10240 hard: 1048576
+ulimit -u: 47481
+/proc/sys/kernel/pid_max: 4194304
+/proc/sys/kernel/threads-max: 94963
+/proc/sys/net/ipv4/ip_local_port_range: 32768 60999
+/proc/sys/net/core/somaxconn: 4096
+MemAvailable (KiB): 11136452
+Safety budget (KiB): 104015
+Possible bottlenecks: fork, shared mutex, scheduler, TCP and CRC CPU cost
+READY port=45411 shm=/pokemon_trading_63199
+2026-12-15T15:42:50+0800 pid=63200 INFO RLIMIT_NOFILE soft=1048576
+Target Connections: 100
+Threads Created: 100
+Connections Established: 100
+Peak Concurrent Connections (client): 100
+Planned Requests: 10000
+Sent Requests: 10000
+Unsent Requests: 0
+Completed Requests: 10000
+Successful Operations: 10000
+Rejected Operations: 0
+INSUFFICIENT_STOCK: 0
+Failed Requests: 0
+Success Rate: 100.0000 %
+Average Latency: 0.175241 ms
+P95 Latency: 0.365500 ms
+P99 Latency: 0.472000 ms
+Max Latency: 6.310001 ms
+Throughput: 340925.727 req/s
+Total Execution Time: 0.053909 s
+Observed child count (PPid sample): 100
+Server peak: 100
+Server STATS: {'total_requests': 9973, 'successful_trades': 4981, 'rejected_trades': 0, 'active_connections': 1, 'peak_connections': 100, 'total_connections': 101, 'total_balance': 100000000, 'stock_1': 100001, 'held_1': 0, 'stock_4': 99999, 'held_4': 0, 'stock_7': 100000, 'held_7': 0, 'stock_25': 100000, 'held_25': 0, 'stock_133': 100000, 'held_133': 0}
+Cleanup: PASS (exit 0, no process group, no shared memory)
+Failure: AssertionError('Warm-up or workload count mismatch')
+Observed errno: none logged
+Outcome: FAIL
+benchmark: FAIL
+Total: 1 {'PASS': 0, 'FAIL': 1, 'SKIPPED': 0, 'BLOCKED': 0}
+make: *** [Makefile:41: benchmark] Error 1
+Exit code 2
+Stock + held minus initial by species: {1: 1, 4: -1, 7: 0, 25: 0, 133: 0}
+Cash plus holdings minus initial: 0
+Observed conservation violation: True
+Negative control trial 5: make benchmark
+python3 tests/test_all.py benchmark
+docs/results/benchmark.txt
+Target: benchmark connections: 100 requests/thread: 100 timeout: 600
+System: Linux 6.18.58.1-microsoft-standard-WSL2 x86_64 CPUs: 16 Python: 3.14.4
+ulimit -n: 10240 hard: 1048576
+ulimit -u: 47481
+/proc/sys/kernel/pid_max: 4194304
+/proc/sys/kernel/threads-max: 94963
+/proc/sys/net/ipv4/ip_local_port_range: 32768 60999
+/proc/sys/net/core/somaxconn: 4096
+MemAvailable (KiB): 11141592
+Safety budget (KiB): 104015
+Possible bottlenecks: fork, shared mutex, scheduler, TCP and CRC CPU cost
+READY port=35751 shm=/pokemon_trading_63405
+2026-12-15T15:42:50+0800 pid=63406 INFO RLIMIT_NOFILE soft=1048576
+Target Connections: 100
+Threads Created: 100
+Connections Established: 100
+Peak Concurrent Connections (client): 100
+Planned Requests: 10000
+Sent Requests: 10000
+Unsent Requests: 0
+Completed Requests: 10000
+Successful Operations: 10000
+Rejected Operations: 0
+INSUFFICIENT_STOCK: 0
+Failed Requests: 0
+Success Rate: 100.0000 %
+Average Latency: 0.176302 ms
+P95 Latency: 0.450600 ms
+P99 Latency: 0.574200 ms
+Max Latency: 4.792500 ms
+Throughput: 338319.005 req/s
+Total Execution Time: 0.060145 s
+Observed child count (PPid sample): 97
+Server peak: 100
+Server STATS: {'total_requests': 9951, 'successful_trades': 4975, 'rejected_trades': 0, 'active_connections': 1, 'peak_connections': 100, 'total_connections': 101, 'total_balance': 100000000, 'stock_1': 100001, 'held_1': 0, 'stock_4': 100000, 'held_4': 0, 'stock_7': 99997, 'held_7': 0, 'stock_25': 100001, 'held_25': 0, 'stock_133': 99999, 'held_133': 0}
+Cleanup: PASS (exit 0, no process group, no shared memory)
+Failure: AssertionError('Warm-up or workload count mismatch')
+Observed errno: none logged
+Outcome: FAIL
+benchmark: FAIL
+Total: 1 {'PASS': 0, 'FAIL': 1, 'SKIPPED': 0, 'BLOCKED': 0}
+make: *** [Makefile:41: benchmark] Error 1
+Exit code 2
+Stock + held minus initial by species: {1: 1, 4: 0, 7: -3, 25: 1, 133: -1}
+Cash plus holdings minus initial: 0
+Observed conservation violation: True

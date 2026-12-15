@@ -6,14 +6,14 @@
 
 ### 執行流程與函式
 
-讀 [client.c](../client/client.c)。`main` 用 `seconds` 記下時間，`options` 解析模式、IPv4、port 與工作量。互動模式進入 `menu`，用一條連線反覆呼叫 `read_number` 和 `exchange`。互動選單的號碼就是 opcode。收到 QUIT 回覆、讀到 EOF 或網路出錯就關閉 socket。
+讀 [client.c](../client/client.c)。`main` 用 `seconds` 記下時間，`options` 解析模式、IPv4、port 與工作量。互動模式進入 `menu`，選單號碼就是 opcode。讀完使用者輸入後，`peer_closed` 用 MSG_PEEK 和 MSG_DONTWAIT 檢查已有的 EOF 或錯誤。若發現連線已關閉，先重連再呼叫 `exchange`。檢查後仍可能斷線，因此送出後若沒有收到回覆，程式結束且不自動重送 BUY 或 SELL。
 
 壓測模式進入 `stress`，先呼叫 `raise_fd_limit`，配置每條 thread 的 `Worker` 與 ID，設定 256 KiB stack。`pthread_create` 讓每條 thread 執行 `worker_main`，用 player ID 決定物種。建立失敗時停止建立，保留已成功的數量。
 
-1. Worker 透過 common 的 `connect_to_server` 建立 TCP 連線，在 mutex 內登記成功或失敗，通知 `changed`。已成功的 worker 在 `gate` 等候。
+1. Worker 用 `connect_to_server` 連線，再用獨立的 Metrics 完成一次 LIST 暖身。成功才增加 ready_count，失敗則關閉已開啟的 fd 並增加 failed_count。兩者都在 mutex 內通知 `changed`，成功者在 `gate` 等候。
 2. `open_gate` 等待回報數等於 created，或等到 20 秒期限。它會設定開始或取消旗標，再用 `pthread_cond_broadcast` 喚醒所有等待者。
-3. 每個 worker 用 `exchange` 送出由 protocol 編碼的封包，`receive_packet` 收完並核對 CRC。mixed 按 LIST、BALANCE、BUY、SELL 循環。race 固定一筆 BUY。
-4. Worker 關閉 fd，將區域統計存回自己那一格。`pthread_join` 等待工作結束，`merge` 合計各欄位，`report` 印結果。
+3. 每個 worker 用 `exchange` 送出由 protocol 編碼的封包，`receive_packet` 收完並核對 CRC，成功回覆還要核對 opcode。mixed 按 LIST、BALANCE、BUY、SELL 循環。race 固定一筆 BUY。
+4. Worker 關閉 fd，將區域統計存回自己那一格。主執行緒在 `pthread_join` 後用 `merge` 合計欄位與緊縮有效樣本。`report` 將完成的延遲排序，取第 ⌈0.95N⌉、⌈0.99N⌉ 筆作為 p95、p99，N 為完成數。若 N 為零則顯示零。
 
 計時用 `clock_gettime(CLOCK_MONOTONIC)`。條件變數採預設的 CLOCK_REALTIME 絕對期限，這個時間只控制等待。連線和網路收送由 common 呼叫 socket、connect、send、recv。close 釋放每條 worker 所擁有的 fd。pthread 呼叫是執行緒函式庫介面。
 
@@ -25,11 +25,11 @@
 4. **為何用兩個 condition？** changed 通知主執行緒進度，gate 負責放行。分開可避免進度通知被別的 worker 收走。
 5. **為何用 while 等待？** condition 可能提早醒來。醒來取得 mutex 後仍要重新確認旗標。
 6. **少建一條會卡死嗎？** 主執行緒以 created 為等待目標，連線失敗也會回報。若等待逾時會取消整輪。
-7. **成功連線代表 server 已經 fork 嗎？** TCP 交握完成就能排進等待佇列。要另外看 server peak 與 PPid。
+7. **成功連線代表 server 已經 fork 嗎？** TCP 交握完成時可能還在等待佇列。收到成功的 LIST 回覆才能確認 child 已服務。達標依據是 server 的 peak_connections，PPid 掃描僅供參考。
 8. **為何不每筆更新總表？** 每次搶 mutex 會讓量測加入統計鎖的等待。每條都有自己的 Metrics，join 後再讀。
-9. **算延遲要包含 connect 嗎？** 不包含。計時從 send 前到收完並驗證回覆。只有完整有效回覆納入平均。
+9. **算延遲要包含 connect 嗎？** 不包含。計時從 send 前到收完並驗證回覆。正式延遲與吞吐量排除暖身，server 仍計入每條連線的一次 LIST。100 × 100 再查一次 STATS 時，total_requests 是 10101。
 10. **為何搶購成功率可以只有 1%？** 分母是計畫請求，正確拒絕仍算完成。只有一隻可售時其餘 99 筆應被拒絕。
-11. **若一條也連不上，Failed Requests 為何可能是 0？** 沒有完整送出的封包不納入該公式。程式仍因完成數小於計畫數而回傳非零。
+11. **若一條也連不上，Failed Requests 為何可能是 0？** Failed 是完整送出數減成功數與業務拒絕數。Unsent 是計畫數減完整送出數。連線全失敗時，計畫量全在 Unsent，程式因完成數不足回傳非零。
 12. **如何讀取錯誤選單輸入？** fgets 限制長度，strtol 檢查尾端、範圍與 errno，過長的行要讀到換行後再詢問。
 
 ### 常見錯誤與除錯
@@ -44,9 +44,9 @@
 
 讀 [server.c](../server/server.c)。`main` 驗證參數，配置 PID 陣列，交給 common 的 `shm_create` 建立映射。`initialize` 填入餘額與市場初值，建立跨行程 mutex。`run_server` 安裝訊號、建立 listener，成功後才印 READY 並 fflush。
 
-- Parent 以 accept 取得已連線的 fd。`start_child` 先檢查上限，持鎖 fork，成功後登記 PID、active、total、peak，再解鎖並關閉自己的 client fd。失敗只記錄錯誤與關閉該 fd。
-- Child 關閉 listener，進入 `serve`。依序收固定 header、檢查長度、收 body、驗 CRC，交給 `parse_request` 解析。正確對齊的格式錯誤可以回覆後繼續收。
-- `process_request` 在同一次上鎖中更新計數器、檢查玩家、呼叫 `trade_locked` 或取得 Snapshot。交易先做全部檢查再更新三處資產。解鎖後才由 `format_body` 和 `reply` 回應。
+- Parent 以 accept 取得 fd。遇到 EMFILE、ENFILE、ENOBUFS、ENOMEM、EPROTO 等暫時錯誤時，`retry_accept` 記錄警告並短暫等待。`start_child` 檢查上限，持鎖 fork，成功後登記 PID、active、total、peak，再解鎖並關閉自己的 client fd。
+- Child 用 `prctl(PR_SET_PDEATHSIG, SIGTERM)` 登記父行程死亡通知，再比對 fork 前記下的父 PID 和 `getppid()`，補上註冊前父行程已退出的時間差。之後關閉 listener，進入 `serve`，收 header、檢查長度、收 body、驗 CRC，再交給 `parse_request`。
+- `process_request` 在同一次上鎖中更新計數器、檢查玩家、呼叫 `trade_locked` 或取得 Snapshot。交易通過檢查後，先備份玩家、該品種庫存與成功交易數，再發布有效旗標。記憶體屏障確保資產寫入排在旗標之後。所有更新完成才清除旗標，代表成交。解鎖後才呼叫 `format_body` 和 `reply`。
 - Child 離開時 close、munmap、_exit。Parent 的 `handle_signal` 只改旗標。`reap` 用 waitpid 與 WNOHANG 逐一回收。關機時 `stop_children` 先送 SIGTERM，期限後才對剩餘行程送 SIGKILL 並等待。最後 parent 銷毀鎖，呼叫 `shm_destroy`。
 
 ### 抽考問答
@@ -62,9 +62,10 @@
 9. **SIGCHLD 為何只改旗標？** 訊號可能打斷一般程式。把複雜的陣列和 mutex 操作留在主迴圈可避免在 handler 內重入。
 10. **一次訊號只需 wait 一次嗎？** 多個 child 可能一起結束，訊號可以合併。reap 持續呼叫 waitpid 到沒有可回收項目。
 11. **為何 child 用 _exit？** 避免重新執行繼承的退出清理和刷新 parent 的緩衝輸出。
-12. **SIGKILL 能保證資料恢復嗎？** 非 robust mutex 的持有者遭強制終止，鎖可能永遠無法取得。此系統只保證正常執行時的一致性。
+12. **持鎖的 child 被 SIGKILL 怎麼辦？** 預設的非 robust mutex 可能讓其他行程一直等下去。現在下一位取得 robust mutex 時會收到 EOWNERDEAD。若 undo 有效就還原舊值、清除旗標，再呼叫 pthread_mutex_consistent。已提交的交易會保留。父行程被 SIGKILL 仍可能留下共享記憶體名稱，重新啟動 server 後資料會重設。
 13. **父行程為何計算 active？** 回收 child 時可以統一扣除，包括非正常結束。短時間可能包含已退出但尚未回收的 child。
 14. **若完整交易後連線中斷，客戶端該怎麼辦？** 先查 BALANCE 和 INVENTORY。伺服器沒有請求去重，盲目重送可能造成第二筆交易。
+15. **收到 SIGTERM 後為何還要送回覆？** 已處理的交易可能已生效，`reply` 用 NULL 讓 send_all 繼續送出結果。SO_SNDTIMEO 和父行程五秒後的 SIGKILL 仍限制等待時間。
 
 ### 常見錯誤與除錯
 
@@ -109,13 +110,14 @@
 
 ### 執行流程與函式
 
-讀 [common.h](../library/common.h) 和 [common.c](../library/common.c)。這個模組對上層提供 10 個公開函式，不解析 opcode。Client 和 server 都會用收送及錯誤處理函式。共用的部分透過 `build/libcommon.a` 連結。
+讀 [common.h](../library/common.h) 和 [common.c](../library/common.c)。這個模組不解析 opcode。Client 和 server 都會用收送及記錄函式。共用的部分透過 `build/libcommon.a` 連結。
 
 - `create_listen_socket` 呼叫 socket、setsockopt、bind、listen、getsockname。port 參數以指標傳入，讓 OS 分配的實際 port 可以傳回。
 - `connect_to_server` 用 inet_pton 轉換 IPv4 字串，呼叫 socket、`set_socket_timeout` 與 connect。失敗時 `close_on_error` 保存 errno 並關閉已配置的 fd。
-- `send_all` 與 `recv_all` 反覆呼叫 send 或 recv。每次只處理剩餘範圍。遇到 EINTR 就回到迴圈頂端，若 server 已要求結束則停止。
+- `send_all` 與 `recv_all` 每次只處理剩餘範圍。EINTR 後回到迴圈頂端。server 接收時檢查停止旗標，已執行請求的回覆則繼續送出。
+- 每個封包共用一份 `ReceiveDeadline`。等待首個 byte 使用閒置逾時，收到後以 CLOCK_MONOTONIC 設定固定期限。後續 header 和 body 的每次 recv 都只等剩餘時間，逐 byte 傳送無法延長期限。下一個封包重新計時。
 - `shm_create` 用 shm_open、ftruncate 和 mmap 建立共享物件。`shm_open_existing` 用 fstat 檢查已有物件的大小再映射。此專案的 child 直接繼承映射，因此執行時不需再 open。只有 parent 呼叫 `shm_destroy` 移除映射與名稱。
-- `raise_fd_limit` 只調整 client 自己的 soft limit，`log_error` 顯示操作名稱、錯誤代碼和英文說明。
+- `raise_fd_limit` 只調整 client 自己的 soft limit。`log_message` 記錄時間、PID、等級與訊息，`log_error` 透過它顯示操作名稱、錯誤代碼和英文說明。
 
 ### 抽考問答
 
@@ -136,5 +138,5 @@
 ### 常見錯誤與除錯
 
 - EADDRINUSE 時先用 `ss -ltn` 看誰監聽，或改用 `--port 0`。連線失敗時核對 IPv4、實際 port 與 READY。
-- 閒置連線沒有關閉時，檢查設定 timeout 的對象是 accepted fd。可用 `python3 tests/test_all.py reliability capacity` 分別驗證逾時與連線上限。
+- 閒置連線沒有關閉時，檢查設定 timeout 的對象是 accepted fd。用 `python3 tests/test_all.py reliability slow_frame idle_cli capacity` 驗證閒置、封包期限、重連與連線上限。
 - 若 child 退出後仍有物件名稱，先確認 parent 是否還活著。parent 執行中保留名稱是正常狀態。完整關機後再檢查 /dev/shm 和 Cleanup 紀錄。

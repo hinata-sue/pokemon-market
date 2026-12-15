@@ -8,10 +8,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
 #define MAX_PLAYERS 10000
+#define INTERACTIVE_TIMEOUT 30
+#define STRESS_TIMEOUT 15
 
 static const char *host = "127.0.0.1";
 static uint16_t port = DEFAULT_PORT;
@@ -22,6 +25,7 @@ static int interactive;
 typedef struct {
     uint64_t sent, completed, success, rejected, stock_rejections;
     double latency_sum, latency_max, finish;
+    double *samples;
 } Metrics;
 
 typedef struct {
@@ -76,19 +80,25 @@ static int read_number(const char *prompt, int min, int max, int *result)
     }
 }
 
-static int receive_packet(int fd, uint8_t *packet)
+static int receive_packet(int fd, uint8_t *packet, int op)
 {
-    if (recv_all(fd, packet, HEADER_SIZE, NULL) <= 0)
+    ReceiveDeadline deadline = {.seconds = interactive ? INTERACTIVE_TIMEOUT : STRESS_TIMEOUT};
+    if (recv_all(fd, packet, HEADER_SIZE, &deadline, NULL) <= 0)
         return -1;
     Header h = decode_header(packet);
     if (h.length > MAX_PAYLOAD) {
         errno = EMSGSIZE;
         return -1;
     }
-    if (h.length && recv_all(fd, packet + HEADER_SIZE, h.length, NULL) <= 0)
+    if (h.length && recv_all(fd, packet + HEADER_SIZE, h.length, &deadline, NULL) <= 0)
         return -1;
     if (!checksum_ok(packet, h)) {
         errno = EBADMSG;
+        return -1;
+    }
+    // 成功回覆必須對應送出的指令，避免把其他回覆誤認為 LIST 暖身成功。
+    if (h.status == SUCCESS && h.opcode != op) {
+        errno = EPROTO;
         return -1;
     }
     packet[HEADER_SIZE + h.length] = '\0';
@@ -113,15 +123,17 @@ static int exchange(int fd, int op, int id, int kind, int amount, Metrics *metri
     }
     metrics->sent++;
     errno = 0;
-    int status = receive_packet(fd, packet);
+    int status = receive_packet(fd, packet, op);
     if (status < 0) {
         if (errno)
             log_error("receive", errno);
         else
-            fprintf(stderr, "Connection closed before response\n");
+            log_message("ERROR", "Connection closed before response");
         return -1;
     }
     double ms = (seconds() - before) * 1000;
+    if (metrics->samples)
+        metrics->samples[metrics->completed] = ms;
     metrics->completed++;
     metrics->latency_sum += ms;
     if (ms > metrics->latency_max)
@@ -139,9 +151,20 @@ static int exchange(int fd, int op, int id, int kind, int amount, Metrics *metri
     return status;
 }
 
+static int peer_closed(int fd)
+{
+    // 只探測已到達的 EOF 或錯誤，不消耗待讀資料，也不改變 socket 模式。
+    char byte;
+    ssize_t n;
+    do {
+        n = recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT);
+    } while (n < 0 && errno == EINTR);
+    return n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK);
+}
+
 static int menu(void)
 {
-    int fd = connect_to_server(host, port, 30);
+    int fd = connect_to_server(host, port, INTERACTIVE_TIMEOUT);
     if (fd < 0) {
         log_error("connect", errno);
         return 1;
@@ -159,6 +182,16 @@ static int menu(void)
                 !read_number("Quantity: ", 1, 100, &amount))
                 break;
         }
+        // 只在送出前重連。若之後失去回覆，交易可能已成交，不可重送。
+        if (peer_closed(fd)) {
+            close(fd);
+            fd = connect_to_server(host, port, INTERACTIVE_TIMEOUT);
+            if (fd < 0) {
+                log_error("reconnect", errno);
+                return 1;
+            }
+            log_message("INFO", "Reconnected before sending command");
+        }
         if (exchange(fd, op, player, kind, amount, &metrics) < 0) {
             result = 1;
             break;
@@ -173,15 +206,21 @@ static int menu(void)
 static void *worker_main(void *arg)
 {
     Worker *w = arg;
-    Metrics local = {0};
-    int fd = connect_to_server(host, port, 15);
-    int saved = errno;
+    Metrics local = w->metrics;
+    Metrics warmup = {0};
+    int fd = connect_to_server(host, port, STRESS_TIMEOUT);
+    // TCP 交握完成時可能仍在 backlog，收到 LIST 回覆才算就緒。
+    if (fd < 0) {
+        log_error("connect", errno);
+    } else if (exchange(fd, LIST, 0, 0, 0, &warmup) != SUCCESS) {
+        close(fd);
+        fd = -1;
+    }
     check_thread(pthread_mutex_lock(&mutex));
     if (fd < 0) {
         failed_count++;
         check_thread(pthread_cond_signal(&changed));
         check_thread(pthread_mutex_unlock(&mutex));
-        log_error("connect", saved);
         return NULL;
     }
     ready_count++;
@@ -233,12 +272,15 @@ static double open_gate(int created, struct timespec deadline)
     check_thread(pthread_cond_broadcast(&gate));
     check_thread(pthread_mutex_unlock(&mutex));
     if (abort_flag)
-        fprintf(stderr, "Start gate timed out\n");
+        log_message("ERROR", "Start gate timed out");
     return start;
 }
 
 static void merge(Metrics *sum, Metrics m)
 {
+    // 依 worker 順序將有效樣本向前緊縮，略過中途斷線留下的空位。
+    if (m.completed && sum->samples + sum->completed != m.samples)
+        memmove(sum->samples + sum->completed, m.samples, m.completed * sizeof(double));
     sum->sent += m.sent;
     sum->completed += m.completed;
     sum->success += m.success;
@@ -251,17 +293,32 @@ static void merge(Metrics *sum, Metrics m)
         sum->finish = m.finish;
 }
 
+static int compare_latency(const void *a, const void *b)
+{
+    double x = *(const double *)a;
+    double y = *(const double *)b;
+    return (x > y) - (x < y);
+}
+
+static double percentile(Metrics m, unsigned percent)
+{
+    // 取排序後第 ceil(N * percent / 100) 筆。
+    return m.completed ? m.samples[(m.completed * percent - 1) / 100] : 0;
+}
+
 static int report(Metrics m, int created, double start, double begin)
 {
     uint64_t planned = (uint64_t)threads * requests;
     uint64_t failed = m.sent - m.success - m.rejected;
     double span = m.finish - start;
+    qsort(m.samples, m.completed, sizeof(double), compare_latency);
     printf("Target Connections: %d\n", threads);
     printf("Threads Created: %d\n", created);
     printf("Connections Established: %d\n", ready_count);
     printf("Peak Concurrent Connections (client): %d\n", peak);
     printf("Planned Requests: %" PRIu64 "\n", planned);
     printf("Sent Requests: %" PRIu64 "\n", m.sent);
+    printf("Unsent Requests: %" PRIu64 "\n", planned - m.sent);
     printf("Completed Requests: %" PRIu64 "\n", m.completed);
     printf("Successful Operations: %" PRIu64 "\n", m.success);
     printf("Rejected Operations: %" PRIu64 "\n", m.rejected);
@@ -269,6 +326,8 @@ static int report(Metrics m, int created, double start, double begin)
     printf("Failed Requests: %" PRIu64 "\n", failed);
     printf("Success Rate: %.4f %%\n", 100.0 * m.success / planned);
     printf("Average Latency: %.6f ms\n", m.completed ? m.latency_sum / m.completed : 0);
+    printf("P95 Latency: %.6f ms\n", percentile(m, 95));
+    printf("P99 Latency: %.6f ms\n", percentile(m, 99));
     printf("Max Latency: %.6f ms\n", m.latency_max);
     printf("Throughput: %.3f req/s\n", span > 0 ? m.completed / span : 0);
     printf("Total Execution Time: %.6f s\n", seconds() - begin);
@@ -278,12 +337,19 @@ static int report(Metrics m, int created, double start, double begin)
 static int stress(double begin)
 {
     raise_fd_limit();
+    uint64_t planned = (uint64_t)threads * requests;
+    if (planned > SIZE_MAX / sizeof(double)) {
+        log_error("latency samples", EOVERFLOW);
+        return 1;
+    }
     Worker *workers = calloc(threads, sizeof(*workers));
     pthread_t *tids = calloc(threads, sizeof(*tids));
-    if (!workers || !tids) {
+    double *samples = calloc(planned, sizeof(double));
+    if (!workers || !tids || !samples) {
         log_error("calloc", errno);
         free(workers);
         free(tids);
+        free(samples);
         return 1;
     }
     pthread_attr_t attr;
@@ -295,6 +361,7 @@ static int stress(double begin)
     int created = 0;
     for (int i = 0; i < threads; i++) {
         workers[i].player = i + 1;
+        workers[i].metrics.samples = samples + (size_t)i * requests;
         int err = pthread_create(&tids[i], &attr, worker_main, &workers[i]);
         if (err) {
             log_error("pthread_create", err);
@@ -304,14 +371,16 @@ static int stress(double begin)
     }
     check_thread(pthread_attr_destroy(&attr));
     double start = open_gate(created, deadline);
-    Metrics sum = {0};
+    Metrics sum = {.samples = samples};
     for (int i = 0; i < created; i++) {
         check_thread(pthread_join(tids[i], NULL));
         merge(&sum, workers[i].metrics);
     }
     free(tids);
     free(workers);
-    return report(sum, created, start, begin);
+    int result = report(sum, created, start, begin);
+    free(samples);
+    return result;
 }
 
 static int options(int argc, char **argv)

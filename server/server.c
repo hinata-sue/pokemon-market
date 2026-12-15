@@ -5,10 +5,12 @@
 #include <inttypes.h>
 #include <limits.h>
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -33,7 +35,15 @@ typedef struct {
 } Counters;
 
 typedef struct {
+    atomic_int valid;
+    int player_index, kind, stock;
+    Player player;
+    uint64_t successful_trades;
+} Undo;
+
+typedef struct {
     pthread_mutex_t mutex;
+    Undo undo;
     Player players[MAX_PLAYERS];
     int stock[KINDS];
     Counters counters;
@@ -60,9 +70,17 @@ static int idle_timeout = 30;
 static int initial_stock = 100;
 static uint16_t port = DEFAULT_PORT;
 
+#ifdef TEST_OWNER_DEATH
+// 僅供測試版在新連線的第一筆請求持鎖時暫停，讓測試端精準送出 SIGKILL。
+static int first_request = 1;
+#endif
+
 static int initialize(void)
 {
     // 新建的共享記憶體由系統清零，所有 child 繼承同一份映射。
+    atomic_init(&state->undo.valid, 0);
+    if (!atomic_is_lock_free(&state->undo.valid))
+        return ENOTSUP;
     for (int i = 0; i < MAX_PLAYERS; i++)
         state->players[i].balance = 10000;
     for (int i = 0; i < KINDS; i++)
@@ -74,6 +92,8 @@ static int initialize(void)
         return err;
     err = pthread_mutexattr_setpshared(&attr, PTHREAD_PROCESS_SHARED);
     if (!err)
+        err = pthread_mutexattr_setrobust(&attr, PTHREAD_MUTEX_ROBUST);
+    if (!err)
         err = pthread_mutex_init(&state->mutex, &attr);
     pthread_mutexattr_destroy(&attr);
     return err;
@@ -81,9 +101,22 @@ static int initialize(void)
 
 static void lock_state(void)
 {
+    const char *operation = "pthread_mutex_lock";
     int err = pthread_mutex_lock(&state->mutex);
+    if (err == EOWNERDEAD) {
+        Undo *u = &state->undo;
+        if (atomic_load_explicit(&u->valid, memory_order_acquire)) {
+            // 復原途中若再次被終止，下一位持鎖者仍可重做相同的還原。
+            state->players[u->player_index] = u->player;
+            state->stock[u->kind] = u->stock;
+            state->counters.successful_trades = u->successful_trades;
+            atomic_store_explicit(&u->valid, 0, memory_order_release);
+        }
+        operation = "pthread_mutex_consistent";
+        err = pthread_mutex_consistent(&state->mutex);
+    }
     if (err) {
-        log_error("pthread_mutex_lock", err);
+        log_error(operation, err);
         _exit(1);
     }
 }
@@ -139,18 +172,37 @@ static int trade_locked(int op, Request r, Player *player)
             return INSUFFICIENT_STOCK;
         if (player->inventory[i] > INT_MAX - q)
             return INTERNAL_ERROR;
-        player->balance -= amount;
-        player->inventory[i] += q;
-        state->stock[i] -= q;
     } else {
         if (player->inventory[i] < q)
             return INSUFFICIENT_INVENTORY;
         if (player->balance > INT64_MAX - amount || state->stock[i] > INT_MAX - q)
             return INTERNAL_ERROR;
-        player->balance += amount;
-        player->inventory[i] -= q;
-        state->stock[i] += q;
+        amount = -amount;
+        q = -q;
     }
+
+    // 單一 mutex 保證同時最多一筆交易。先發布完整備份，再允許修改資產。
+    Undo *u = &state->undo;
+    u->player_index = r.player - 1;
+    u->kind = i;
+    u->player = *player;
+    u->stock = state->stock[i];
+    u->successful_trades = state->counters.successful_trades;
+    atomic_store_explicit(&u->valid, 1, memory_order_release);
+    atomic_thread_fence(memory_order_seq_cst);
+    player->balance -= amount;
+#ifdef TEST_OWNER_DEATH
+    if (first_request && op == BUY)
+        raise(SIGSTOP);
+#endif
+    player->inventory[i] += q;
+    state->stock[i] -= q;
+    state->counters.successful_trades++;
+#ifdef TEST_OWNER_DEATH
+    if (first_request && op == SELL)
+        raise(SIGSTOP);
+#endif
+    atomic_store_explicit(&u->valid, 0, memory_order_release);
     return SUCCESS;
 }
 
@@ -164,6 +216,10 @@ static int process_request(int op, Request r, int status, Snapshot *s)
             if (op == STATS) {
                 // 統計與庫存在同一次上鎖期間讀取，避免跨交易的快照。
                 s->counters = state->counters;
+#ifdef TEST_OWNER_DEATH
+                if (first_request)
+                    raise(SIGSTOP);
+#endif
                 for (int i = 0; i < MAX_PLAYERS; i++) {
                     s->total_balance += state->players[i].balance;
                     for (int j = 0; j < KINDS; j++)
@@ -181,12 +237,9 @@ static int process_request(int op, Request r, int status, Snapshot *s)
             }
         }
     }
-    if (op == BUY || op == SELL) {
-        if (status == SUCCESS)
-            state->counters.successful_trades++;
-        else if (status >= INVALID_PLAYER && status <= INSUFFICIENT_INVENTORY)
-            state->counters.rejected_trades++;
-    }
+    if ((op == BUY || op == SELL) && status >= INVALID_PLAYER &&
+        status <= INSUFFICIENT_INVENTORY)
+        state->counters.rejected_trades++;
     unlock_state();
     return status;
 }
@@ -246,7 +299,8 @@ static int reply(int fd, int op, int status, const char *body)
         body = error;
     }
     size_t size = encode_packet(packet, op, status, body);
-    return size && send_all(fd, packet, size, &stopping) == (ssize_t)size;
+    // 已執行的請求仍要送完回覆，傳送時間受 SO_SNDTIMEO 與父行程限制。
+    return size && send_all(fd, packet, size, NULL) == (ssize_t)size;
 }
 
 static void serve(int fd)
@@ -257,14 +311,15 @@ static void serve(int fd)
     }
     uint8_t packet[MAX_PACKET + 1];
     while (!stopping) {
-        if (recv_all(fd, packet, HEADER_SIZE, &stopping) <= 0)
+        ReceiveDeadline deadline = {.seconds = idle_timeout};
+        if (recv_all(fd, packet, HEADER_SIZE, &deadline, &stopping) <= 0)
             break;
         Header h = decode_header(packet);
         if (h.length > MAX_PAYLOAD) {
             reply(fd, h.opcode, INVALID_REQUEST, "");
             break;
         }
-        if (h.length && recv_all(fd, packet + HEADER_SIZE, h.length, &stopping) <= 0)
+        if (h.length && recv_all(fd, packet + HEADER_SIZE, h.length, &deadline, &stopping) <= 0)
             break;
         if (!checksum_ok(packet, h)) {
             reply(fd, h.opcode, INVALID_CHECKSUM, "");
@@ -275,6 +330,9 @@ static void serve(int fd)
         Snapshot s = {0};
         int status = parse_request(h, (char *)packet + HEADER_SIZE, &r);
         status = process_request(h.opcode, r, status, &s);
+#ifdef TEST_OWNER_DEATH
+        first_request = 0;
+#endif
         char body[MAX_PAYLOAD + 1] = "";
         if (status == SUCCESS)
             format_body(body, h.opcode, r, &s);
@@ -336,10 +394,18 @@ static void start_child(int listener, int fd)
     }
 
     // 讓 child 的第一次快照一定能看到 parent 已登記本次連線。
+    pid_t parent = getpid();
     lock_state();
     pid_t pid = fork();
     if (pid == 0) {
         // 鎖由 parent 持有並釋放，child 不可代為解鎖。
+        if (prctl(PR_SET_PDEATHSIG, SIGTERM) < 0) {
+            log_error("prctl(PR_SET_PDEATHSIG)", errno);
+            _exit(1);
+        }
+        // parent 可能在 fork 與設定死亡通知之間就已退出。
+        if (getppid() != parent)
+            _exit(0);
         close(listener);
         serve(fd);
         close(fd);
@@ -416,6 +482,20 @@ static int options(int argc, char **argv)
     return 1;
 }
 
+static int retry_accept(int error)
+{
+    switch (error) {
+    case EMFILE: case ENFILE: case ENOBUFS: case ENOMEM: case EPROTO:
+    case ENETDOWN: case ENONET: case ENETUNREACH: case EHOSTDOWN:
+    case EHOSTUNREACH: case ENOPROTOOPT: case EOPNOTSUPP:
+        log_message("WARN", "accept: errno=%d (%s), retrying", error, strerror(error));
+        nanosleep(&(struct timespec){.tv_nsec = 100000000}, NULL);
+        return 1;
+    default:
+        return 0;
+    }
+}
+
 static int run_server(void)
 {
     if (install_signals() < 0) {
@@ -439,7 +519,7 @@ static int run_server(void)
         int fd = accept(listener, NULL, NULL);
         if (fd < 0) {
             if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK ||
-                errno == ECONNABORTED)
+                errno == ECONNABORTED || retry_accept(errno))
                 continue;
             log_error("accept", errno);
             result = 1;
@@ -454,6 +534,11 @@ static int run_server(void)
     close(listener);
     stopping = 1;
     stop_children();
+    // 最後一個 child 也可能持鎖退出。先完成復原，再輸出關機時的總數。
+    lock_state();
+    uint64_t total = state->counters.total_requests;
+    unlock_state();
+    printf("Shutdown total_requests=%" PRIu64 "\n", total);
     return result;
 }
 
