@@ -1,0 +1,105 @@
+python3 tests/test_all.py
+make[1]: Entering directory '/project'
+rm -rf build
+make[1]: Leaving directory '/project'
+make[1]: Entering directory '/project'
+mkdir -p build/obj
+gcc -Iprotocol -Ilibrary -std=c11 -Wall -Wextra -pthread -D_POSIX_C_SOURCE=200809L -MMD -MP -c server/server.c -o build/obj/server.o
+gcc -Iprotocol -Ilibrary -std=c11 -Wall -Wextra -pthread -D_POSIX_C_SOURCE=200809L -MMD -MP -c protocol/protocol.c -o build/obj/protocol.o
+ar rcs build/libprotocol.a build/obj/protocol.o
+gcc -Iprotocol -Ilibrary -std=c11 -Wall -Wextra -pthread -D_POSIX_C_SOURCE=200809L -MMD -MP -c library/common.c -o build/obj/common.o
+ar rcs build/libcommon.a build/obj/common.o
+gcc build/obj/server.o build/libprotocol.a build/libcommon.a -pthread -lrt -o build/server
+gcc -Iprotocol -Ilibrary -std=c11 -Wall -Wextra -pthread -D_POSIX_C_SOURCE=200809L -MMD -MP -c client/client.c -o build/obj/client.o
+gcc build/obj/client.o build/libprotocol.a build/libcommon.a -pthread -lrt -o build/client
+make[1]: Leaving directory '/project'
+Compiler warnings: 0
+build: PASS
+READY port=41755 shm=/pokemon_trading_120
+Cleanup: PASS (exit 0, no process group, no shared memory)
+protocol: PASS
+READY port=37127 shm=/pokemon_trading_122
+Cleanup: PASS (exit 0, no process group, no shared memory)
+functional: PASS
+READY port=34473 shm=/pokemon_trading_124
+Cleanup: PASS (exit 0, no process group, no shared memory)
+business: PASS
+READY port=33357 shm=/pokemon_trading_126
+Cleanup: PASS (exit 0, no process group, no shared memory)
+security: PASS
+READY port=43519 shm=/pokemon_trading_131
+Cleanup: PASS (exit 0, no process group, no shared memory)
+robustness: PASS
+READY port=35999 shm=/pokemon_trading_135
+Cleanup: PASS (exit 0, no process group, no shared memory)
+READY port=34623 shm=/pokemon_trading_137
+Cleanup: PASS (exit 0, no process group, no shared memory)
+reliability: PASS
+READY port=37663 shm=/pokemon_trading_158
+Cleanup: PASS (exit 0, no process group, no shared memory)
+capacity: PASS
+READY port=42323 shm=/pokemon_trading_160
+Cleanup: PASS (exit 0, no process group, no shared memory)
+cli: PASS
+READY port=41099 shm=/pokemon_trading_168
+RLIMIT_NOFILE soft=4096
+Target Connections: 100
+Threads Created: 100
+Connections Established: 100
+Peak Concurrent Connections (client): 100
+Planned Requests: 100
+Sent Requests: 100
+Completed Requests: 100
+Successful Operations: 1
+Rejected Operations: 99
+INSUFFICIENT_STOCK: 99
+Failed Requests: 0
+Success Rate: 1.0000 %
+Average Latency: 292.701005 ms
+Max Latency: 565.464447 ms
+Throughput: 144.682 req/s
+Total Execution Time: 0.973296 s
+Server peak: 48
+Server STATS: {'total_requests': 101, 'successful_trades': 1, 'rejected_trades': 99, 'active_connections': 1, 'peak_connections': 48, 'total_connections': 101, 'total_balance': 99999400, 'stock_1': 1, 'held_1': 0, 'stock_4': 1, 'held_4': 0, 'stock_7': 1, 'held_7': 0, 'stock_25': 0, 'held_25': 1, 'stock_133': 1, 'held_133': 0}
+Balances checked: 1 x 9400, 99 x 10000
+Cleanup: PASS (exit 0, no process group, no shared memory)
+race: PASS
+docs/results/benchmark.txt
+Target: benchmark connections: 100 requests/thread: 100 timeout: 600
+System: Linux 6.1.0-50-686 i686 CPUs: 1 Python: 3.11.2
+ulimit -n: 1024 hard: 4096
+ulimit -u: 4626
+/proc/sys/kernel/pid_max: 32768
+/proc/sys/kernel/threads-max: 9253
+/proc/sys/net/ipv4/ip_local_port_range: 32768 60999
+/proc/sys/net/core/somaxconn: 4096
+MemAvailable (KiB): 491228
+Safety budget (KiB): 103936
+Possible bottlenecks: fork, shared mutex, scheduler, TCP and CRC CPU cost
+READY port=41279 shm=/pokemon_trading_372
+RLIMIT_NOFILE soft=4096
+Target Connections: 100
+Threads Created: 100
+Connections Established: 100
+Peak Concurrent Connections (client): 100
+Planned Requests: 10000
+Sent Requests: 10000
+Completed Requests: 10000
+Successful Operations: 10000
+Rejected Operations: 0
+INSUFFICIENT_STOCK: 0
+Failed Requests: 0
+Success Rate: 100.0000 %
+Average Latency: 53.954775 ms
+Max Latency: 919.826145 ms
+Throughput: 1754.774 req/s
+Total Execution Time: 6.046108 s
+Observed child count (PPid sample): 100
+Server peak: 100
+Server STATS: {'total_requests': 10001, 'successful_trades': 5000, 'rejected_trades': 0, 'active_connections': 1, 'peak_connections': 100, 'total_connections': 101, 'total_balance': 100000000, 'stock_1': 100000, 'held_1': 0, 'stock_4': 100000, 'held_4': 0, 'stock_7': 100000, 'held_7': 0, 'stock_25': 100000, 'held_25': 0, 'stock_133': 100000, 'held_133': 0}
+Stock and currency conservation: PASS
+Cleanup: PASS (exit 0, no process group, no shared memory)
+Observed errno: none logged
+Outcome: PASS
+benchmark: PASS
+Total: 11 {'PASS': 11, 'FAIL': 0, 'SKIPPED': 0, 'BLOCKED': 0}

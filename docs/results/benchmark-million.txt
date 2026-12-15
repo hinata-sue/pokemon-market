@@ -1,0 +1,36 @@
+Target: benchmark-million connections: 100 requests/thread: 10000 timeout: 600
+System: Linux 6.1.0-50-686 i686 CPUs: 1 Python: 3.11.2
+ulimit -n: 1024 hard: 4096
+ulimit -u: 4626
+/proc/sys/kernel/pid_max: 32768
+/proc/sys/kernel/threads-max: 9253
+/proc/sys/net/ipv4/ip_local_port_range: 32768 60999
+/proc/sys/net/core/somaxconn: 4096
+MemAvailable (KiB): 511180
+Safety budget (KiB): 103936
+Possible bottlenecks: fork, shared mutex, scheduler, TCP and CRC CPU cost
+READY port=39505 shm=/pokemon_trading_2790
+RLIMIT_NOFILE soft=4096
+Target Connections: 100
+Threads Created: 100
+Connections Established: 100
+Peak Concurrent Connections (client): 100
+Planned Requests: 1000000
+Sent Requests: 1000000
+Completed Requests: 1000000
+Successful Operations: 1000000
+Rejected Operations: 0
+INSUFFICIENT_STOCK: 0
+Failed Requests: 0
+Success Rate: 100.0000 %
+Average Latency: 48.373073 ms
+Max Latency: 658.851710 ms
+Throughput: 2065.017 req/s
+Total Execution Time: 484.443487 s
+Observed child count (PPid sample): 100
+Server peak: 100
+Server STATS: {'total_requests': 1000001, 'successful_trades': 500000, 'rejected_trades': 0, 'active_connections': 1, 'peak_connections': 100, 'total_connections': 101, 'total_balance': 100000000, 'stock_1': 100000, 'held_1': 0, 'stock_4': 100000, 'held_4': 0, 'stock_7': 100000, 'held_7': 0, 'stock_25': 100000, 'held_25': 0, 'stock_133': 100000, 'held_133': 0}
+Stock and currency conservation: PASS
+Cleanup: PASS (exit 0, no process group, no shared memory)
+Observed errno: none logged
+Outcome: PASS

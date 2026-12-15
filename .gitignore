@@ -1,14 +1,8 @@
-# 編譯產物
+build/
 *.o
+*.d
 *.a
-*.so
-bin/
-
-# 執行時產生的資料與日誌
-data/
+__pycache__/
+*.pyc
 *.log
-
-# 編輯器設定
-.vscode/
-.idea/
-*.swp
+*.tmp
