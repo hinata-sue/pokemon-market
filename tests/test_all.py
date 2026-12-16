@@ -33,8 +33,16 @@ def check(condition, detail):
         raise AssertionError(detail)
 
 
+XOR_KEY = b"pokemon"
+
+
+def xor(data):
+    # 與 protocol.c 的 xor_body 相同：加密與解密是同一個運算。
+    return bytes(b ^ XOR_KEY[i % len(XOR_KEY)] for i, b in enumerate(data))
+
+
 def packet(op, body="", status=0):
-    data = body.encode("ascii")
+    data = xor(body.encode("ascii"))
     header = struct.pack("!IHHI", len(data), op, status, 0)
     return header[:8] + struct.pack("!I", zlib.crc32(header + data)) + data
 
@@ -55,7 +63,7 @@ def response(sock, op, status=0):
     data = read_exact(sock, size)
     check(crc == zlib.crc32(header[:8] + bytes(4) + data), "Bad response CRC")
     check((code, result) == (op, status), (code, result, op, status, data))
-    text = data.decode("ascii")
+    text = xor(data).decode("ascii")
     if status:
         check(text == "error=" + STATUS[status], text)
     return text
@@ -190,8 +198,18 @@ int main(void) {
                    input=source, text=True, timeout=30, check=True)
     subprocess.run(["build/crc_test"], timeout=5, check=True)
     check(packet(1).hex() == "0000000000010000dda2cddb", "LIST vector")
+    check(xor(xor(b"player_id=1")) == b"player_id=1", "XOR round trip")
     with server() as (_, port), connect(port) as sock:
         check(ask(sock, 2, "player_id=1") == "player_id=1 balance=10000", "wire format")
+        # 線上看到的 Body 必須不是明文。
+        request = packet(2, "player_id=1")
+        check(b"player_id" not in request, "Request body is plaintext")
+        sock.sendall(request)
+        header = read_exact(sock, 12)
+        raw = read_exact(sock, struct.unpack("!I", header[:4])[0])
+        check(b"balance" not in raw and xor(raw) == b"player_id=1 balance=10000",
+              "Reply body is plaintext")
+        print("XOR: request and reply bodies are not plaintext on the wire")
 
 
 def functional():
@@ -410,6 +428,60 @@ def idle_cli():
         with connect(port) as fresh:
             s = stats(fresh)
             check(s["successful_trades"] == 1 and s["total_connections"] == 3, s)
+
+
+def heartbeat():
+    # 閒置逾時 2 秒、心跳 1 秒：停 3.5 秒後連線仍在，不需要重連。
+    with server("--idle-timeout", "2") as (_, port):
+        cmd = ["build/client", "--interactive", "--player", "1", "--heartbeat", "1",
+               "--port", str(port)]
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True) as client:
+            try:
+                client.stdin.write("2\n")
+                client.stdin.flush()
+                first = b""
+                while b"balance=10000" not in first:
+                    check(select.select([client.stdout], [], [], 5)[0], "Menu timeout")
+                    chunk = os.read(client.stdout.fileno(), 4096)
+                    check(chunk, "Client exited before idle period")
+                    first += chunk
+                time.sleep(3.5)
+                output, _ = client.communicate("4\n25\n1\n2\n7\n", timeout=10)
+            finally:
+                if client.poll() is None:
+                    client.kill()
+        check(client.returncode == 0 and "Reconnected" not in output
+              and output.count("balance=9400") == 2, output)
+        with connect(port) as fresh:
+            s = stats(fresh)
+            check(s["successful_trades"] == 1 and s["total_connections"] == 2, s)
+        print("Heartbeat kept the idle session alive for 3.5 s (idle timeout 2 s)")
+
+
+def persistence():
+    folder = Path(tempfile.mkdtemp())
+    path = folder / "market.dat"
+    try:
+        with server("--save", str(path)) as (_, port), connect(port) as sock:
+            ask(sock, 4, BUY_ONE)
+        check(path.exists() and not Path(str(path) + ".tmp").exists(), "Save file missing")
+        with server("--save", str(path)) as (_, port), connect(port) as sock:
+            check(ask(sock, 2, "player_id=1") == "player_id=1 balance=9400", "Balance restored")
+            s = stats(sock)
+            conservation(s, 100)
+            check(s["stock_25"] == 99 and s["held_25"] == 1, s)
+        # 壞掉的存檔必須拒絕啟動，不能用初始資料蓋掉它。
+        path.write_bytes(b"broken")
+        result = subprocess.run(["build/server", "--port", "0", "--save", str(path)],
+                                capture_output=True, text=True, timeout=5)
+        check(result.returncode != 0 and "READY" not in result.stdout
+              and path.read_bytes() == b"broken", (result.stdout, result.stderr))
+        print("Save, restart, restore and corrupt-file refusal: PASS")
+    finally:
+        for item in folder.iterdir():
+            item.unlink()
+        folder.rmdir()
 
 
 def capacity():
@@ -672,6 +744,10 @@ def run(name):
             slow_frame()
         elif name == "idle_cli":
             idle_cli()
+        elif name == "heartbeat":
+            heartbeat()
+        elif name == "persistence":
+            persistence()
         elif name == "capacity":
             capacity()
         elif name == "cli":
@@ -693,7 +769,8 @@ def main():
     signal.signal(signal.SIGALRM, deadline_expired)
     names = sys.argv[1:] or ["build", "protocol", "functional", "business", "security",
                             "robustness", "reliability", "owner_death", "shutdown_load",
-                            "slow_frame", "idle_cli", "capacity", "cli", "race", "benchmark"]
+                            "slow_frame", "idle_cli", "heartbeat", "persistence", "capacity",
+                            "cli", "race", "benchmark"]
     counts = dict.fromkeys(("PASS", "FAIL", "SKIPPED", "BLOCKED"), 0)
     built = True
     for name in names:

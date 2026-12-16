@@ -96,6 +96,18 @@ test ! -e "/dev/shm/pokemon_trading_$SERVER" && echo "IPC removed"
 make test
 ```
 
+## 7. 選做：存檔、心跳與加密
+
+```sh
+./build/server --port 8080 --save /tmp/market.dat        # A：啟動時有存檔就讀回
+./build/client --interactive --player 1 --port 8080      # B：4、25、1 買一隻皮卡丘，7 離開
+# A 按 Ctrl+C，畫面出現 Saved /tmp/market.dat，再用同一行指令重開
+./build/client --interactive --player 1 --port 8080      # B：輸入 2，餘額仍是 9400
+python3 tests/test_all.py protocol heartbeat persistence # C：加密、心跳、存檔的自動測試
+```
+
+心跳：互動 client 等待輸入時每 10 秒送一次 LIST，停在選單超過 30 秒也不會被斷線。加密：Body 以金鑰 `pokemon` 做 XOR，`protocol` 情境會檢查線上的 bytes 不是明文。
+
 ## 截圖對照
 
 | 圖號 | 畫面 | 證明的需求 |

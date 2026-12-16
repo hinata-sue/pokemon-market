@@ -36,6 +36,8 @@ size_t encode_packet(uint8_t *packet, uint16_t opcode, uint16_t status, const ch
     memcpy(packet + 6, &code, 2);
     memset(packet + 8, 0, 4);
     memcpy(packet + HEADER_SIZE, body, length);
+    // 先加密 Body 再算 CRC，收方不用解密就能先檢查封包是否損壞。
+    xor_body(packet + HEADER_SIZE, length);
     uint32_t crc = htonl(crc32_bytes(packet, HEADER_SIZE + length));
     memcpy(packet + 8, &crc, 4);
     return HEADER_SIZE + length;
@@ -62,6 +64,16 @@ int checksum_ok(uint8_t *packet, Header h)
     // 原始校驗碼已在 h 中，計算時要把該欄清零。
     memset(packet + 8, 0, 4);
     return crc32_bytes(packet, HEADER_SIZE + h.length) == h.crc;
+}
+
+// XOR 加密：第 i 個 byte 與金鑰的第 i % 7 個字元做 XOR。再做一次就會還原，
+// 所以加密與解密是同一個函式。固定金鑰只能避免明文傳輸，無法抵擋有心破解。
+void xor_body(uint8_t *body, size_t length)
+{
+    static const uint8_t key[] = "pokemon";
+    const size_t key_length = sizeof(key) - 1;
+    for (size_t i = 0; i < length; i++)
+        body[i] ^= key[i % key_length];
 }
 
 const char *status_name(unsigned status)

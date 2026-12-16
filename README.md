@@ -9,7 +9,8 @@ The [regression transcript](docs/results/wsl2/test.txt) covers 15 scenarios on U
 - Interactive market, balance, inventory, buy, sell, statistics and exit commands. Players 1–10000 start with 10000 units each and no holdings. The default stock is 100 per species.
 - Each stress worker completes a warm-up LIST on its socket before waiting at the condition-variable gate. The client aggregates workload metrics after joining workers.
 - One parent accepts connections and forks one child per admitted socket. Children inherit one POSIX shared mapping. One robust process-shared mutex protects trades, snapshots and a single undo record.
-- A 12-byte binary header carries length, opcode, status and CRC-32. Request bodies are strict ASCII. Both executables use two static libraries and blocking IPv4 I/O.
+- A 12-byte binary header carries length, opcode, status and CRC-32. Request bodies are strict ASCII and are XOR-encrypted on the wire.
+- The interactive client sends a heartbeat while waiting for input. With `--save FILE` the server keeps balances, holdings and stock across restarts. Both executables use two static libraries and blocking IPv4 I/O.
 
 Read [architecture and rationale](docs/architecture.md), [protocol and hex examples](docs/protocol.md), [demo instructions in Traditional Chinese](docs/demo.md) and the [oral exam guide in Traditional Chinese](docs/learning.md).
 
@@ -67,7 +68,7 @@ In the second, run the interactive client. Enter 4, 25, 1 on separate lines to b
 ./build/client --stress --threads 100 --requests 100 --workload mixed
 ```
 
-Server options are `--port P` (8080, 0 selects an ephemeral port), `--stock N` (100, nonnegative), `--idle-timeout SEC` (30) and `--max-clients N` (2000). The last two must be positive. The client accepts dotted IPv4 addresses and defaults to 127.0.0.1 and port 8080. Stress threads range from 1 to 10000. Mixed mode cycles LIST, BALANCE, BUY and SELL. A partial cycle can leave holdings. The server still checks every sell if a buy was rejected.
+Server options are `--port P` (8080, 0 selects an ephemeral port), `--stock N` (100, nonnegative), `--idle-timeout SEC` (30), `--max-clients N` (2000) and `--save FILE` (off). The two before `--save` must be positive. With `--save`, an existing file is loaded at startup, a corrupt file stops the server instead of being overwritten, and the state is written through `FILE.tmp` and an atomic rename on graceful shutdown. The interactive client also accepts `--heartbeat SEC` (10). The client accepts dotted IPv4 addresses and defaults to 127.0.0.1 and port 8080. Stress threads range from 1 to 10000. Mixed mode cycles LIST, BALANCE, BUY and SELL. A partial cycle can leave holdings. The server still checks every sell if a buy was rejected.
 
 For a manual race, restart the server with `./build/server --stock 1` first. Then run the command below. Race mode always sends one BUY per connected thread and defaults to ID 25, even if a different request count was supplied.
 
@@ -105,11 +106,11 @@ For evidence of transaction integrity, use the mixed benchmark's trade counts an
 
 ## Security, reliability and known limitations
 
-Use a trusted isolated network. The server binds all IPv4 interfaces. Anyone with access can specify any player ID. CRC-32 detects accidental corruption and offers no confidentiality, authentication or protection against deliberate checksum recomputation. Length checks precede body reads. Oversize and checksum errors close the session. A busy server returns SERVER_BUSY before reading a request.
+Use a trusted isolated network. The server binds all IPv4 interfaces. Anyone with access can specify any player ID. CRC-32 detects accidental corruption and offers no authentication or protection against deliberate checksum recomputation. Bodies are XOR-encrypted with a fixed key, which avoids plaintext on the wire but is not real confidentiality, because the key is in the source. Length checks precede body reads. Oversize and checksum errors close the session. A busy server returns SERVER_BUSY before reading a request.
 
-The server allows one idle interval for the first byte and one fixed interval for the whole frame starting at that byte. Both default to 30 seconds. The interactive client reconnects if it detects closure before sending a command. It never replays a submitted trade. A lost response can hide a committed trade, so check balance and inventory before trying again.
+The server allows one idle interval for the first byte and one fixed interval for the whole frame starting at that byte. Both default to 30 seconds. While waiting for keyboard input, the interactive client sends a silent LIST every 10 seconds as a heartbeat, so an idle user stays connected. If the connection still closes, the client reconnects when it detects closure before sending a command. It never replays a submitted trade. A lost response can hide a committed trade, so check balance and inventory before trying again.
 
-After a lock owner dies, the next owner rolls back any unfinished trade before marking the mutex consistent. On graceful shutdown the server attempts to finish pending replies. When the parent dies, Linux signals the children to stop. A killed parent can leave the shared memory name behind. All data resets on restart. The process-per-connection design, single mutex, full STATS scans, thread stacks and OS limits bound scaling. See [design tradeoffs](docs/architecture.md).
+After a lock owner dies, the next owner rolls back any unfinished trade before marking the mutex consistent. On graceful shutdown the server attempts to finish pending replies. When the parent dies, Linux signals the children to stop. A killed parent can leave the shared memory name behind. Without `--save`, all data resets on restart; with it, only a graceful shutdown writes the file, so trades after the last save are lost if the parent is killed. The process-per-connection design, single mutex, full STATS scans, thread stacks and OS limits bound scaling. See [design tradeoffs](docs/architecture.md).
 
 ## Requirement Traceability Table
 
@@ -125,6 +126,9 @@ Evidence refers to the included Linux runs. The demo guide lists screenshots sti
 | Custom TCP protocol | C, D | protocol/protocol.c, library/common.c | encode_packet, decode_header, recv_all | protocol, robustness | [Independent byte-stream tests](docs/results/wsl2/test.txt) |
 | Two static libraries | C, D | Makefile, protocol/, library/ | ar rcs, build/server, build/client | build | [Both link commands](docs/results/wsl2/test.txt) |
 | CRC integrity | C | protocol/protocol.c | crc32_bytes, checksum_ok | protocol, security | [Vector and corruption tests](docs/results/wsl2/test.txt) |
+| XOR encryption | C | protocol/protocol.c | xor_body, encode_packet | protocol | Wire bytes checked for plaintext in the protocol scenario |
+| Heartbeat | A | client/client.c | heartbeat, wait_for_input | heartbeat | 3.5 s idle against a 2 s timeout without reconnecting |
+| Persistence | B | server/server.c | load_state, save_state | persistence | Save, restart, restore and corrupt-file refusal |
 | Timeout and shutdown | A, B, D | client/client.c, server/server.c, library/common.c | menu, recv_all, reply, stop_children | slow_frame, idle_cli, shutdown_load | [Frame deadline, reconnect and SIGINT checks](docs/results/wsl2/test.txt) |
 | Makefile and documentation | A–D | Makefile, docs/ | test, benchmark | clean build and suite | [Transcript](docs/results/wsl2/test.txt), [demo checklist](docs/demo.md) |
 | Four members, GitHub and screenshots | A–D | README.md, docs/demo.md | Team workflow | Manual | Names, individual work, remote publication and screenshots pending |

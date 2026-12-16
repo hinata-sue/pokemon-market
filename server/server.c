@@ -69,6 +69,62 @@ static int max_clients = 2000;
 static int idle_timeout = 30;
 static int initial_stock = 100;
 static uint16_t port = DEFAULT_PORT;
+static const char *save_path;
+
+#define SAVE_MAGIC "PKSAVE1"
+
+// 存檔內容：檔頭＋所有玩家＋5 種庫存。計數器與連線數不存，重啟後重新計算。
+typedef struct {
+    char magic[8];
+    Player players[MAX_PLAYERS];
+    int stock[KINDS];
+} SaveFile;
+
+static SaveFile save_data;
+
+// 有存檔就讀回來；沒有存檔就用初始資料。檔案壞掉時拒絕啟動，避免關機時蓋掉舊檔。
+static int load_state(void)
+{
+    FILE *file = save_path ? fopen(save_path, "rb") : NULL;
+    if (!file)
+        return save_path && errno != ENOENT ? -1 : 0;
+    int ok = fread(&save_data, sizeof(save_data), 1, file) == 1 && fgetc(file) == EOF &&
+             memcmp(save_data.magic, SAVE_MAGIC, sizeof(save_data.magic)) == 0;
+    fclose(file);
+    if (!ok) {
+        errno = EINVAL;
+        return -1;
+    }
+    memcpy(state->players, save_data.players, sizeof(save_data.players));
+    memcpy(state->stock, save_data.stock, sizeof(save_data.stock));
+    log_message("INFO", "Loaded %s", save_path);
+    return 0;
+}
+
+// 先寫到 .tmp 並 fsync，最後 rename 成正式檔名。rename 是原子操作，
+// 寫到一半當機時舊的存檔仍然完好。呼叫者須持有鎖。
+static int save_state(void)
+{
+    char temp[4096];
+    snprintf(temp, sizeof(temp), "%s.tmp", save_path);
+    memcpy(save_data.magic, SAVE_MAGIC, sizeof(save_data.magic));
+    memcpy(save_data.players, state->players, sizeof(save_data.players));
+    memcpy(save_data.stock, state->stock, sizeof(save_data.stock));
+    FILE *file = fopen(temp, "wb");
+    if (!file)
+        return -1;
+    int ok = fwrite(&save_data, sizeof(save_data), 1, file) == 1;
+    ok = fflush(file) == 0 && ok;
+    ok = fsync(fileno(file)) == 0 && ok;
+    ok = fclose(file) == 0 && ok;
+    if (!ok || rename(temp, save_path) < 0) {
+        int saved = errno;
+        unlink(temp);
+        errno = saved;
+        return -1;
+    }
+    return 0;
+}
 
 #ifdef TEST_OWNER_DEATH
 // 僅供測試版在新連線的第一筆請求持鎖時暫停，讓測試端精準送出 SIGKILL。
@@ -325,6 +381,8 @@ static void serve(int fd)
             reply(fd, h.opcode, INVALID_CHECKSUM, "");
             break;
         }
+        // CRC 通過後才解密 Body，之後的解析都使用明文。
+        xor_body(packet + HEADER_SIZE, h.length);
         packet[HEADER_SIZE + h.length] = '\0';
         Request r = {0};
         Snapshot s = {0};
@@ -463,6 +521,10 @@ static int options(int argc, char **argv)
     for (int i = 1; i < argc; i += 2) {
         if (i + 1 == argc)
             return 0;
+        if (!strcmp(argv[i], "--save")) {
+            save_path = argv[i + 1];
+            continue;
+        }
         char *end;
         errno = 0;
         long n = strtol(argv[i + 1], &end, 10);
@@ -502,6 +564,10 @@ static int run_server(void)
         log_error("sigaction", errno);
         return 1;
     }
+    if (load_state() < 0) {
+        log_error(save_path, errno);
+        return 1;
+    }
     int listener = create_listen_socket(&port);
     // 訊號若剛好在檢查旗標後、accept 前送達，最多再等一秒。
     if (listener < 0 || set_socket_timeout(listener, 1) < 0) {
@@ -537,6 +603,12 @@ static int run_server(void)
     // 最後一個 child 也可能持鎖退出。先完成復原，再輸出關機時的總數。
     lock_state();
     uint64_t total = state->counters.total_requests;
+    if (save_path && save_state() < 0) {
+        log_error("save", errno);
+        result = 1;
+    } else if (save_path) {
+        log_message("INFO", "Saved %s", save_path);
+    }
     unlock_state();
     printf("Shutdown total_requests=%" PRIu64 "\n", total);
     return result;
@@ -545,7 +617,7 @@ static int run_server(void)
 int main(int argc, char **argv)
 {
     if (!options(argc, argv)) {
-        fprintf(stderr, "Usage: server [--port P] [--stock N] [--idle-timeout SEC] [--max-clients N]\n");
+        fprintf(stderr, "Usage: server [--port P] [--stock N] [--idle-timeout SEC] [--max-clients N] [--save FILE]\n");
         return 1;
     }
     children = calloc(max_clients, sizeof(*children));

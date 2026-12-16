@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <poll.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -21,6 +22,8 @@ static uint16_t port = DEFAULT_PORT;
 static int player, threads, requests, race;
 static int pokemon = 25;
 static int interactive;
+static int menu_fd = -1;
+static int heartbeat_seconds = 10;
 
 typedef struct {
     uint64_t sent, completed, success, rejected, stock_rejections;
@@ -55,12 +58,35 @@ static void check_thread(int err)
     }
 }
 
+static int receive_packet(int fd, uint8_t *packet, int op);
+
+// 心跳：悄悄送一個 LIST 讓 server 知道連線還活著，不印出結果也不算進統計。
+// 失敗時 shutdown 連線，下一個指令送出前 peer_closed 就會發現並自動重連。
+static void heartbeat(void)
+{
+    uint8_t packet[MAX_PACKET + 1];
+    size_t len = encode_packet(packet, LIST, 0, "");
+    if (send_all(menu_fd, packet, len, NULL) != (ssize_t)len ||
+        receive_packet(menu_fd, packet, LIST) != SUCCESS)
+        shutdown(menu_fd, SHUT_RDWR);
+}
+
+// 等使用者輸入時，每 heartbeat_seconds 秒沒有輸入就送一次心跳，
+// 避免使用者想很久時被 server 的閒置逾時踢掉。
+static void wait_for_input(void)
+{
+    struct pollfd input = {.fd = STDIN_FILENO, .events = POLLIN};
+    while (menu_fd >= 0 && poll(&input, 1, heartbeat_seconds * 1000) == 0)
+        heartbeat();
+}
+
 static int read_number(const char *prompt, int min, int max, int *result)
 {
     char line[128];
     for (;;) {
         printf("%s", prompt);
         fflush(stdout);
+        wait_for_input();
         if (!fgets(line, sizeof(line), stdin))
             return 0;
         if (!strchr(line, '\n') && !feof(stdin)) {
@@ -96,6 +122,7 @@ static int receive_packet(int fd, uint8_t *packet, int op)
         errno = EBADMSG;
         return -1;
     }
+    xor_body(packet + HEADER_SIZE, h.length);
     // 成功回覆必須對應送出的指令，避免把其他回覆誤認為 LIST 暖身成功。
     if (h.status == SUCCESS && h.opcode != op) {
         errno = EPROTO;
@@ -169,6 +196,9 @@ static int menu(void)
         log_error("connect", errno);
         return 1;
     }
+    // stdin 不做緩衝，poll 才能正確知道「還有沒有沒讀的輸入」。
+    setvbuf(stdin, NULL, _IONBF, 0);
+    menu_fd = fd;
     Metrics metrics = {0};
     int result = 0;
     for (;;) {
@@ -190,6 +220,7 @@ static int menu(void)
                 log_error("reconnect", errno);
                 return 1;
             }
+            menu_fd = fd;
             log_message("INFO", "Reconnected before sending command");
         }
         if (exchange(fd, op, player, kind, amount, &metrics) < 0) {
@@ -414,6 +445,8 @@ static int options(int argc, char **argv)
             port = n;
         else if (interactive && !strcmp(key, "--player") && n <= MAX_PLAYERS)
             player = n;
+        else if (interactive && !strcmp(key, "--heartbeat") && n <= 3600)
+            heartbeat_seconds = n;
         else if (!interactive && !strcmp(key, "--threads") && n <= MAX_PLAYERS)
             threads = n;
         else if (!interactive && !strcmp(key, "--requests"))
@@ -432,7 +465,7 @@ int main(int argc, char **argv)
 {
     double begin = seconds();
     if (!options(argc, argv)) {
-        fprintf(stderr, "Usage: client --interactive --player ID [--host IPv4] [--port P]\n"
+        fprintf(stderr, "Usage: client --interactive --player ID [--heartbeat SEC] [--host IPv4] [--port P]\n"
                 "       client --stress --threads N --requests M [--workload mixed|race] "
                 "[--pokemon ID] [--host IPv4] [--port P]\n");
         return 1;

@@ -27,6 +27,7 @@ uint32_t crc32_bytes(const uint8_t *bytes, size_t count);
 size_t encode_packet(uint8_t *packet, uint16_t opcode, uint16_t status, const char *body);
 Header decode_header(const uint8_t *packet);
 int checksum_ok(uint8_t *packet, Header h);
+void xor_body(uint8_t *body, size_t length);
 const char *status_name(unsigned status);
 int parse_field(const char **cursor, const char *key, int last, int *value);
 

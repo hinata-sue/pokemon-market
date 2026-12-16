@@ -14,6 +14,10 @@ Use big-endian integers. Read exactly 12 bytes even when TCP fragments the heade
 
 CRC-32 follows IEEE 802.3 with reflected polynomial `0xEDB88320`, initial value `0xFFFFFFFF` and final XOR `0xFFFFFFFF`. The check value for ASCII `123456789` is `0xCBF43926`. Python's `zlib.crc32(header_with_zero_crc + body)` gives the same unsigned result. CRC detects accidental corruption. It provides neither encryption nor authentication. An attacker can modify a request and recompute its checksum.
 
+### XOR body encryption
+
+Every body, in both directions, is XOR-encrypted before sending: byte i is XORed with byte `i % 7` of the ASCII key `pokemon`. Applying the same operation again restores the text, so `xor_body` in protocol.c both encrypts and decrypts. The sender encrypts first and then computes the CRC over the encrypted bytes; the receiver verifies the CRC first and decrypts afterwards. The header is never encrypted. This only prevents plaintext on the wire. The key is fixed and public in the source, so it is not real security; TLS or AES would be needed for that. The command tables below show bodies after decryption.
+
 ## Example requests
 
 A LIST frame with no payload occupies 12 bytes.
@@ -22,11 +26,11 @@ A LIST frame with no payload occupies 12 bytes.
 00 00 00 00 00 01 00 00 dd a2 cd db
 ```
 
-BALANCE with the 11-byte payload `player_id=1` occupies 23 bytes.
+BALANCE with the 11-byte payload `player_id=1` occupies 23 bytes. On the wire the body is encrypted, so it no longer reads as `player_id=1`.
 
 ```text
-00 00 00 0b 00 02 00 00 9f 19 79 8d
-70 6c 61 79 65 72 5f 69 64 3d 31
+00 00 00 0b 00 02 00 00 a1 4e 97 99
+00 03 0a 1c 08 1d 31 19 0b 56 54
 ```
 
 An independent encoder and a complete receive loop are in [test_all.py](../tests/test_all.py), functions `packet`, `read_exact` and `response`.
@@ -65,7 +69,9 @@ STATS returns one `key=decimal` per line, including a final LF. Keys appear in t
 - `total_balance` is the sum over every player.
 - For each ID in order 1, 4, 7, 25, 133, read `stock_<id>`, then `held_<id>`. These denote available units and units held by all players. For example, a purchase of one Pikachu from the default fresh market yields `stock_25=99` and `held_25=1`.
 
-The complete snapshot is taken under one robust process-shared lock. If a child dies during a trade, recovery restores any pending changes before the next snapshot. The interrupted frame can count as a request even when the trade was rolled back. All other single-line bodies omit LF. No operation persists across server restarts.
+The complete snapshot is taken under one robust process-shared lock. If a child dies during a trade, recovery restores any pending changes before the next snapshot. The interrupted frame can count as a request even when the trade was rolled back. All other single-line bodies omit LF. Without `--save`, no operation persists across server restarts. With `--save FILE`, balances, holdings and stock are written on graceful shutdown and restored at the next start; counters start from zero.
+
+The interactive client sends a silent LIST as a heartbeat every 10 seconds (`--heartbeat SEC`) while it waits for keyboard input, so an idle user is not disconnected by the server's idle timeout.
 
 ## Status and recovery
 
