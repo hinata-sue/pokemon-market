@@ -1,0 +1,47 @@
+Start (UTC): 2026-12-15 07:43:30
+Makefile: OK
+client/client.c: OK
+server/server.c: OK
+library/common.c: OK
+library/common.h: OK
+protocol/protocol.c: OK
+protocol/protocol.h: OK
+tests/test_all.py: OK
+rm -rf build
+mkdir -p build/obj
+gcc -Iprotocol -Ilibrary -std=c11 -Wall -Wextra -pthread -D_POSIX_C_SOURCE=200809L -MMD -MP -c server/server.c -o build/obj/server.o
+gcc -Iprotocol -Ilibrary -std=c11 -Wall -Wextra -pthread -D_POSIX_C_SOURCE=200809L -MMD -MP -c protocol/protocol.c -o build/obj/protocol.o
+ar rcs build/libprotocol.a build/obj/protocol.o
+gcc -Iprotocol -Ilibrary -std=c11 -Wall -Wextra -pthread -D_POSIX_C_SOURCE=200809L -MMD -MP -c library/common.c -o build/obj/common.o
+ar rcs build/libcommon.a build/obj/common.o
+gcc build/obj/server.o build/libprotocol.a build/libcommon.a -pthread -lrt -o build/server
+gcc -Iprotocol -Ilibrary -std=c11 -Wall -Wextra -pthread -D_POSIX_C_SOURCE=200809L -MMD -MP -c client/client.c -o build/obj/client.o
+gcc build/obj/client.o build/libprotocol.a build/libcommon.a -pthread -lrt -o build/client
+READY port=35971 shm=/pokemon_trading_63734
+Server at default idle timeout. Client: build/client --interactive --player 1 --port 35971
+1 View Market   2 Check Balance   3 View Inventory
+4 Buy           5 Sell            6 Server Statistics   7 Exit
+Choice: SUCCESS
+player_id=1 balance=10000
+1 View Market   2 Check Balance   3 View Inventory
+4 Buy           5 Sell            6 Server Statistics   7 Exit
+Choice: Idle time (seconds): 31.5
+Pokemon ID: Quantity: 2026-12-15T15:44:02+0800 pid=63735 INFO Reconnected before sending command
+SUCCESS
+pokemon_id=25 quantity=1 balance=9400
+1 View Market   2 Check Balance   3 View Inventory
+4 Buy           5 Sell            6 Server Statistics   7 Exit
+Choice: SUCCESS
+player_id=1 balance=9400
+1 View Market   2 Check Balance   3 View Inventory
+4 Buy           5 Sell            6 Server Statistics   7 Exit
+Choice: Pokemon ID: Quantity: SUCCESS
+pokemon_id=25 quantity=1 balance=10000
+1 View Market   2 Check Balance   3 View Inventory
+4 Buy           5 Sell            6 Server Statistics   7 Exit
+Choice: SUCCESS
+
+Server STATS: {'total_requests': 6, 'successful_trades': 2, 'rejected_trades': 0, 'active_connections': 1, 'peak_connections': 1, 'total_connections': 3, 'total_balance': 100000000, 'stock_1': 100, 'held_1': 0, 'stock_4': 100, 'held_4': 0, 'stock_7': 100, 'held_7': 0, 'stock_25': 100, 'held_25': 0, 'stock_133': 100, 'held_133': 0}
+Cleanup: PASS (exit 0, no process group, no shared memory)
+Interactive reconnect after default idle timeout: PASS
+Finish (UTC): 2026-12-15 07:44:02

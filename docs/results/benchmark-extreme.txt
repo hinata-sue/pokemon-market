@@ -1,0 +1,15 @@
+Target: benchmark-extreme connections: 10000 requests/thread: 100 timeout: 600
+System: Linux 6.1.0-50-686 i686 CPUs: 1 Python: 3.11.2
+ulimit -n: 1024 hard: 4096
+ulimit -u: 4626
+/proc/sys/kernel/pid_max: 32768
+/proc/sys/kernel/threads-max: 9253
+/proc/sys/net/ipv4/ip_local_port_range: 32768 60999
+/proc/sys/net/core/somaxconn: 4096
+MemAvailable (KiB): 511180
+Risk: accept backlog may fill during burst
+Safety budget (KiB): 3905536
+BLOCKED: RLIMIT_NOFILE hard limit below client socket requirement | RLIMIT_NPROC below thread and process demand | Kernel PID or task limit too low | Thread stacks exceed conservative 32-bit address budget | Insufficient available memory for stack, process and socket budget
+Established, client/server peak, failures, errno: NOT RUN
+Cleanup: no processes started
+Outcome: BLOCKED

@@ -1,0 +1,47 @@
+rm -rf build
+mkdir -p build/obj
+gcc -Iprotocol -Ilibrary -std=c11 -Wall -Wextra -pthread -D_POSIX_C_SOURCE=200809L -MMD -MP -c server/server.c -o build/obj/server.o
+gcc -Iprotocol -Ilibrary -std=c11 -Wall -Wextra -pthread -D_POSIX_C_SOURCE=200809L -MMD -MP -c protocol/protocol.c -o build/obj/protocol.o
+ar rcs build/libprotocol.a build/obj/protocol.o
+gcc -Iprotocol -Ilibrary -std=c11 -Wall -Wextra -pthread -D_POSIX_C_SOURCE=200809L -MMD -MP -c library/common.c -o build/obj/common.o
+ar rcs build/libcommon.a build/obj/common.o
+gcc build/obj/server.o build/libprotocol.a build/libcommon.a -pthread -lrt -o build/server
+gcc -Iprotocol -Ilibrary -std=c11 -Wall -Wextra -pthread -D_POSIX_C_SOURCE=200809L -MMD -MP -c client/client.c -o build/obj/client.o
+gcc build/obj/client.o build/libprotocol.a build/libcommon.a -pthread -lrt -o build/client
+Nearest-rank p95/p99 with partial workers and empty sample: PASS
+Injecting EMFILE ENFILE ENOBUFS ENOMEM EPROTO via --wrap=accept
+2026-12-15T15:42:35+0800 pid=62440 WARN accept: errno=24 (Too many open files), retrying
+READY port=34579 shm=/pokemon_trading_62440
+2026-12-15T15:42:35+0800 pid=62440 WARN accept: errno=23 (Too many open files in system), retrying
+2026-12-15T15:42:35+0800 pid=62440 WARN accept: errno=105 (No buffer space available), retrying
+2026-12-15T15:42:35+0800 pid=62440 WARN accept: errno=12 (Cannot allocate memory), retrying
+2026-12-15T15:42:35+0800 pid=62440 WARN accept: errno=71 (Protocol error), retrying
+Cleanup: PASS (exit 0, no process group, no shared memory)
+Accept recovery: PASS
+READY port=46501 shm=/pokemon_trading_62442
+Target Connections: 4
+Threads Created: 4
+Connections Established: 0
+Peak Concurrent Connections (client): 0
+Planned Requests: 12
+Sent Requests: 0
+Unsent Requests: 12
+Completed Requests: 0
+Successful Operations: 0
+Rejected Operations: 0
+INSUFFICIENT_STOCK: 0
+Failed Requests: 0
+Success Rate: 0.0000 %
+Average Latency: 0.000000 ms
+P95 Latency: 0.000000 ms
+P99 Latency: 0.000000 ms
+Max Latency: 0.000000 ms
+Throughput: 0.000 req/s
+Total Execution Time: 0.000517 s
+Cleanup: PASS (exit 0, no process group, no shared memory)
+Failed warm-up releases gate and excludes LIST: PASS
+Opcode 4 lost reply without replay: PASS
+Opcode 5 lost reply without replay: PASS
+READY port=38947 shm=/pokemon_trading_62451
+Parent death: PASS (child 62452 EOF and exit 0)
+Removed test name after forced parent death: /dev/shm/pokemon_trading_62451
